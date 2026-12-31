@@ -1,0 +1,29 @@
+name: SMM
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7,37 * * * *"
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: smm
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-dejavu-core
+          pip install -q requests cryptography numpy pillow pillow-heif
+          pip install -q nudenet==3.4.2 || true
+      - run: python engine.py
+        env:
+          STUDIO_KEY: ${{ secrets.STUDIO_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}

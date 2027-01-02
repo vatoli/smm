@@ -118,10 +118,14 @@ def load():
             if a.get("ai") and re.search("чуж", a["ai"].get("check") or "", re.I): a["ai"]["check"] = ""; a["keep"] = 1
     S.setdefault("img", {}); S.setdefault("pts", []); S.setdefault("film", []); rebar()
     if not S.get("v4"): S["v4"] = 1; S["profile"]["autopilot"] = False    # теперь каждая публикация проходит согласование
+def forget():
+    """Удалённые обнажённые кадры в списке не держим: остаётся только их число, а сам снимок можно добавить снова, например как плёнку."""
+    l = [a for a in S["assets"] if a.get("drop") == NUDE]
+    if l: S["nk"] = (S.get("nk", []) + [a["k"] for a in l if a.get("k")])[-600:]; S["ncut"] = S.get("ncut", 0) + len(l); S["assets"] = [a for a in S["assets"] if a.get("drop") != NUDE]
 def save(work=""):
-    S["eng"] = 20; S["night"] = PROMPT + " Aspect ratio 4:5."; S["bar"] = BAR[0]; S["gloss"] = GLOSS + SETS["studio"][0] + GLOSS2 + " Формат 4:5."
+    S["eng"] = 21; forget(); S["night"] = PROMPT + " Aspect ratio 4:5."; S["bar"] = BAR[0]; S["gloss"] = GLOSS + SETS["studio"][0] + GLOSS2 + " Формат 4:5."
     S["work"], S["seen"] = work, iso(now()); S["log"] = S["log"][-60:]; S["done"] = S["done"][-400:]
-    S["study"] = {"all": len(S["assets"]), "seen": sum(1 for a in S["assets"] if a.get("t") or a.get("ai") or a.get("drop") or a["type"] == "audio"), "deep": sum(1 for a in S["assets"] if a.get("ai")), "good": len(usable()), "weak": sum(1 for a in S["assets"] if a.get("ai") and not a.get("drop") and "wear" in a["ai"] and weak(a)), "sets": [[g["id"], g["note"], n, g["rep"]] for g, n in sorted(sets(), key=lambda x: -x[1])[:30]], "guard": bool(GUARD), "nude": sum(1 for a in S["assets"] if a.get("drop") == NUDE), "banned": sum(1 for a in S["assets"] if a.get("drop") == "запретный альбом"), "people": sum(1 for a in S["assets"] if a.get("ai") and any(P(i) and P(i)["ok"] is None for i in a["ai"].get("ppl", []))), "bytes": size()}
+    S["study"] = {"all": sum(1 for a in S["assets"] if a.get("drop") != "запретный альбом"), "seen": sum(1 for a in S["assets"] if a.get("drop") != "запретный альбом" and (a.get("t") or a.get("ai") or a.get("drop") or a["type"] == "audio")), "deep": sum(1 for a in S["assets"] if a.get("ai")), "good": len(usable()), "weak": sum(1 for a in S["assets"] if a.get("ai") and not a.get("drop") and "wear" in a["ai"] and weak(a)), "sets": [[g["id"], g["note"], n, g["rep"]] for g, n in sorted(sets(), key=lambda x: -x[1])[:30]], "guard": bool(GUARD), "nude": S.get("ncut", 0), "banned": sum(1 for a in S["assets"] if a.get("drop") == "запретный альбом"), "people": sum(1 for a in S["assets"] if a.get("ai") and any(P(i) and P(i)["ok"] is None for i in a["ai"].get("ppl", []))), "bytes": size()}
     S["keys"] = {"ai": bool(K.get("ai")), "ig": bool(K.get("ig") or K.get("buf")), "via": "buffer" if K.get("buf") else "", "igbad": K.get("igbad", ""), "aibad": K.get("aibad", "")}
     S["growth"]["hours"] = {k: {h: round(v, 2) for h, v in hours(k, now().astimezone(tz()).weekday()).items()} for k in ("reel", "story")}
     hub.put("state", gzip.compress(json.dumps(S, ensure_ascii=False, separators=(",", ":")).encode(), 6)); hub.setref("data", hub.commit(hub.files, "data")); hub.dirty = False
@@ -2240,7 +2244,10 @@ def command(c, fs):
             for x in S["items"]:
                 if "way" in c and x["status"] in ("review", "scheduled", "manual") and i in x["used"]: x["re"] = 1
         S["fresh"] = 1
-    elif t == "delasset": S["assets"] = [a for a in S["assets"] if a["id"] != c["id"]]; S["refs"] = [i for i in S["refs"] if i != c["id"]]; hub.rm("a/" + c["id"]); hub.rm("t/" + c["id"]); hub.rm("f/" + c["id"]); [hub.rm(f"g/{c['id']}-{k}") for k in ("own", "t", "f", "src", "n") if f"g/{c['id']}-{k}.0" in hub.files]
+    elif t == "delasset":
+        for x in list(S["items"]):                         # посты с этим кадром уходят вместе с ним, место займёт другой
+            if c["id"] in x["used"] and x["status"] in ("review", "scheduled", "manual"): S["holes"].append([x["kind"], x["at"]]); drop(x); S["items"].remove(x); S["force"] = True
+        S["assets"] = [a for a in S["assets"] if a["id"] != c["id"]]; S["refs"] = [i for i in S["refs"] if i != c["id"]]; hub.rm("a/" + c["id"]); hub.rm("t/" + c["id"]); hub.rm("f/" + c["id"]); [hub.rm(f"g/{c['id']}-{k}") for k in ("own", "t", "f", "src", "n") if f"g/{c['id']}-{k}.0" in hub.files]
     elif it and t == "edit":
         if c.get("caption") and c["caption"].strip() != it["caption"].strip() and it["caption"]: S["voice"] = (S["voice"] + [{"a": it["caption"][:300], "b": c["caption"].strip()[:300]}])[-20:]
         for k in ("caption", "tags", "at"):

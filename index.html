@@ -66,7 +66,7 @@ E = os.environ.get
 REPO = E("GITHUB_REPOSITORY", "")
 GH_API = E("GH_API", "https://api.github.com"); RAW = E("RAW_BASE", "https://raw.githubusercontent.com")
 GEM = E("GEM_API", "https://generativelanguage.googleapis.com/v1beta")
-IG = E("IG_API", "https://graph.instagram.com"); IGV = IG + "/v25.0"
+IG = E("IG_API", "https://graph.instagram.com"); IGV = IG + "/v25.0"; FBV = E("FB_API", "https://graph.facebook.com") + "/v25.0"
 RUP = E("RUPLOAD", "https://rupload.facebook.com")
 FAST = bool(E("SMM_TEST"))
 PART = 20 * 1024 * 1024
@@ -1247,9 +1247,22 @@ def make(it):
     th = Image.open(io.BytesIO(hub.get(fs[-1 if fs[0]["x"] == "mp4" else 0]["p"]))); th.thumbnail((420, 640)); hub.put("t/" + it["id"], jpg(th, 80)); it["rev"] = nid()[:6]
 
 # ---------- Instagram ----------
+unified = lambda: not str(K.get("ig", "")).startswith("IG")     # с осени 2026 новым приложениям Meta даёт ключ другого вида (EAA…): бессрочный и через graph.facebook.com
+def whoami():
+    """Номер и данные аккаунта. У двух видов ключей они лежат в разных местах."""
+    if not unified(): j = ig("GET", "me", fields="user_id,username,name,account_type,followers_count,media_count"); return j
+    err = None; i = S["account"].get("user_id") if S["account"].get("fb") else None
+    for path, pick in (("me/assigned_instagram_accounts", lambda x: x), ("me/accounts", lambda x: x.get("instagram_business_account") or {})):
+        if i: break
+        try: i = next((pick(x).get("id") for x in ig("GET", path, fields="id,username" if "assigned" in path else "instagram_business_account{id,username}").get("data", []) if pick(x).get("id")), None)
+        except IGError as x:
+            err = x
+            if x.code == 190: raise
+    if not i: raise IGError("Ключ принят, но аккаунт Instagram к нему не привязан. При создании ключа отметьте свой аккаунт и разрешение instagram_basic." + (f" Ответ Meta: {err}" if err else ""))
+    j = ig("GET", i, fields="id,username,name,followers_count,media_count"); return {**j, "user_id": i, "fb": 1}
 def ig(m, path, base=None, **kw):
     kw["access_token"] = K["ig"]
-    try: r = requests.request(m, f"{base or IGV}/{path}", timeout=90, **({"params": kw} if m == "GET" else {"data": kw})); j = r.json()
+    try: r = requests.request(m, f"{base or (FBV if unified() else IGV)}/{path}", timeout=90, **({"params": kw} if m == "GET" else {"data": kw})); j = r.json()
     except (requests.RequestException, ValueError) as e: raise IGError("Instagram не ответил: " + type(e).__name__)
     if "error" in j or not r.ok:
         e = j.get("error") or {}; e = e if isinstance(e, dict) else {"message": str(e)}
@@ -1258,7 +1271,11 @@ def ig(m, path, base=None, **kw):
     return j
 ready = lambda: bool(K.get("ig")) and not K.get("igbad")
 def account():
-    j = ig("GET", "me", fields="user_id,username,name,account_type,followers_count,media_count"); S["account"] = {**S["account"], **j, "at": iso(now())}
+    S["igerr"] = ""
+    try: j = whoami()
+    except IGError as x: S["igerr"] = str(x)[:300]; raise
+    if j.get("username") != S["account"].get("username"): log("Instagram подключён: @" + str(j.get("username")))
+    S["account"] = {**S["account"], **j, "at": iso(now())}
     d = now().astimezone(tz()).strftime("%Y-%m-%d"); f = S["growth"]["followers"]
     if j.get("followers_count") is not None:
         if f and f[-1]["d"] == d: f[-1]["n"] = j["followers_count"]
@@ -1266,8 +1283,8 @@ def account():
         S["growth"]["followers"] = f[-400:]
     if not S["history"]:
         own = {x.get("ig", {}).get("id") for x in S["items"]}
-        S["history"] = [{"формат": m.get("media_type"), "подпись": (m.get("caption") or "")[:140], "лайки": m.get("like_count"), "комментарии": m.get("comments_count")} for m in ig("GET", "me/media", fields="caption,media_type,like_count,comments_count,timestamp", limit=30).get("data", []) if m["id"] not in own]
-    if (now() - dt(K.get("ig_at", iso(now())))).days >= 7:
+        S["history"] = [{"формат": m.get("media_type"), "подпись": (m.get("caption") or "")[:140], "лайки": m.get("like_count"), "комментарии": m.get("comments_count")} for m in ig("GET", ("me" if not unified() else j["user_id"]) + "/media", fields="caption,media_type,like_count,comments_count,timestamp", limit=30).get("data", []) if m["id"] not in own]
+    if not unified() and (now() - dt(K.get("ig_at", iso(now())))).days >= 7:
         try: r = ig("GET", "refresh_access_token", base=IG, grant_type="ig_refresh_token"); K["ig"] = r["access_token"]; K["ig_at"] = iso(now()); hub.put("keys", json.dumps(K).encode())
         except IGError as e: log("Не продлил доступ к Instagram: " + str(e), True)
 def wait(cid):
@@ -1289,7 +1306,7 @@ def video(uid, b, **kw):
         say("resumable:", e); c = ig("POST", f"{uid}/media", video_url=hub.public([(b, "mp4")])[0], **kw); wait(c["id"]); return c["id"]
 def caption(it): return (it["caption"].strip() + ("\n\n" + " ".join("#" + t for t in it["tags"]) if it["tags"] else ""))[:2200]
 def publish(it):
-    uid = S["account"].get("user_id") or ig("GET", "me", fields="user_id")["user_id"]; g = it.setdefault("ig", {})
+    uid = S["account"].get("user_id") or whoami()["user_id"]; g = it.setdefault("ig", {})
     try:
         if g.get("cid") and it["status"] == "publishing":      # прошлый запуск оборвался — проверяем, не вышел ли пост
             try: done = ig("GET", g["cid"], fields="status_code").get("status_code") == "PUBLISHED"
@@ -1416,8 +1433,10 @@ def command(c, fs):
         raw = b"".join(dec(hub.blob(fs[f"f{i}"])) for i in range(c["parts"])); a = ingest(raw, c.get("name", "файл"), c.get("mime", "")); a["k"] = c.get("k"); a["note"] = str(c.get("note") or "")[:400]; a["d"] = a.get("d") or str(c.get("d", ""))[:10]; S["assets"].append(a); log("Не взял видео: найдена обнажёнка" if a.get("drop") == NUDE else "Принял: " + a["name"])
     elif t == "keys":
         for k in ("ai", "ig"):
-            if c.get(k): K[k] = c[k].strip(); K.pop(k + "bad", None); K[k + "_at"] = iso(now()); S["last"].pop({"ig": "account"}.get(k, "plan"), None)
-        if c.get("ig") == "": K.pop("ig", None); S["account"] = {}
+            if c.get(k):
+                if k == "ig": S["account"] = {}; S["igerr"] = ""
+                K[k] = c[k].strip(); K.pop(k + "bad", None); K[k + "_at"] = iso(now()); S["last"].pop({"ig": "account"}.get(k, "plan"), None)
+        if c.get("ig") == "": K.pop("ig", None); S["account"] = {}; S["igerr"] = ""
         hub.put("keys", json.dumps(K).encode())
     elif t == "profile":
         if c["p"].get("prompt") not in (None, S["profile"]["prompt"]): [hub.rm(q) for q in {q.rsplit(".", 1)[0] for q in hub.files if q.startswith("f/")}]
@@ -1635,7 +1654,7 @@ const v=sdv>=d0()?sdv:a&&a>=d0()?a:d0(1);return`<div class="w"><form id="stf" cl
 const stp=d=>{if(!d)return'';const t=Object.values(lay(d)).sort();return t.length?`${pl(t.length,'публикация выйдет','публикации выйдут','публикаций выйдут')} с ${dru(lt(t[0]).slice(0,10))} по ${dru(lt(t.at(-1)).slice(0,10))}. Согласованное останется согласованным.`:`Готовых публикаций пока нет. Первые поставлю не раньше ${dru(d)}.`}
 let sdv='',show=120,flt='all',panel='',page=''
 const CH=['Другие кадры','Короче','Другая музыка','Без текста на экране','Другая обложка','Смешнее','Спокойнее']
-const bad=()=>{const k=S.keys||{},l=[k.igbad&&k.igbad+' Откройте «Меню», «Instagram».',k.aibad&&k.aibad,].filter(Boolean);return l.map(x=>`<p class="w red" style="margin-bottom:12px">${h(x)}</p>`).join('')}
+const bad=()=>{const k=S.keys||{},l=[k.igbad&&k.igbad+' Откройте «Меню», «Instagram».',k.ig&&S.igerr&&!S.account.username&&'Instagram: '+S.igerr,k.aibad&&k.aibad,].filter(Boolean);return l.map(x=>`<p class="w red" style="margin-bottom:12px">${h(x)}</p>`).join('')}
 const V={
 home(){const pd=(x,t)=>pend.some(p=>p.x==x.id&&p.t==t),q=(S.items||[]).filter(x=>(x.status=='review'||x.status=='manual')&&!pd(x,'ok')&&!pd(x,'skip')&&!pd(x,'posted')&&!pd(x,'now')).sort((a,b)=>a.at<b.at?-1:1),t=(S.talk||[]).filter(x=>x.st=='new'&&!pend.some(p=>p.x==x.id)),w=S.work||(pend.length?'Выполняю ваши решения':''),ok=live().filter(x=>x.status=='scheduled').length,hole=(S.holes||[]).length+pend.filter(p=>p.t=='skip').length
 return`<div class="top"><div><h1>Посты</h1><span>${q.length?`${pl(q.length,'пост ждёт','поста ждут','постов ждут')} вашего решения`:ok?'Всё согласовано':'Пока нечего согласовывать'}${ok?`, в плане ${ok}`:''}</span></div></div>
@@ -1678,7 +1697,7 @@ const pubh=()=>`<label class="sw" for="s-auto"><span>Публиковать бе
 const cnt=()=>`<p style="margin:20px 0 6px;font-weight:600">Сколько в неделю</p>${Object.entries({reel:'Reels',carousel:'Карусели',post:'Посты',story:'Истории'}).map(([k,n])=>`<div class="sw" style="margin-top:8px"><span>${n}</span><span class="st"><button class="g" data-do="wk" data-i="${k}" data-v="-1" aria-label="Меньше">−</button><b>${S.profile.week[k]}</b><button class="g" data-do="wk" data-i="${k}" data-v="1" aria-label="Больше">+</button></span></div>`).join('')}`
 const lookh=()=>`${sel('look','Обработка фото и видео',{flash:'Ночная вспышка (ваш стиль)',natural:'Естественная',warm:'Тёплая',cool:'Холодная',film:'Плёночная',bw:'Чёрно-белая'})}${S.profile.look=='flash'?`<p class="dim" style="margin-top:12px">Настроена по вашей паре снимков «до и после». Лучше всего работает в красном свете зала. Для видео цвет подбирается по кадрам каждого отрезка. Снимки, которые вы уже обработали в Gemini, не трогаю.</p><label class="sw" for="s-aip"><span>Через Gemini, по моему промту<small>Как вы делаете сейчас. Платно: Google берёт примерно 3–7 центов за фото, к ключу нужна карта. Без оплаты обработаю сам.</small></span><input type="checkbox" id="s-aip" data-set="aiphoto" ${S.profile.aiphoto?'checked':''}></label>${S.profile.aiphoto?`<form id="prf"><label for="pr-t">Мой промт<textarea id="pr-t" name="prompt" style="min-height:190px">${h(S.profile.prompt)}</textarea></label><p style="margin-top:10px"><button class="g">Сохранить промт</button></p></form>`:''}`:''}<h2 style="margin-top:30px">Обложки</h2><label class="sw" for="s-free2"><span>Подбирать самому<small>Цвет и шрифт выберу под ваши снимки.</small></span><input type="checkbox" id="s-free2" data-set="auto" ${S.profile.auto?'checked':''}></label>${S.profile.auto?'':`${sel('font','Шрифт обложек',{modern:'Современный',elegant:'Элегантный с засечками',bold:'Узкий плакатный'})}<label for="s-color">Фирменный цвет<input type="color" id="s-color" data-set="color" value="${h(S.profile.color)}"></label><p class="s dim" style="margin-top:12px">Новые настройки действуют для следующих публикаций. Готовую можно пересобрать кнопкой «Исправить».</p>`}`
 const gemh=()=>`${S?.keys?.aibad?`<p class="red">${h(S.keys.aibad)}</p>`:''}<ol><li>Откройте <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> под своим Google-аккаунтом (из России нужен VPN).</li><li>Нажмите Create API key и скопируйте ключ.</li><li>Вставьте его сюда.</li></ol><p class="s dim">Подписка Gemini Pro на этот ключ не распространяется, у него свой бесплатный лимит. На бесплатном лимите Google может использовать отправленные материалы для улучшения своих продуктов.</p><form data-key="ai"><label for="k-ai">Ключ Gemini<input id="k-ai" name="k" type="password" autocomplete="off" required></label><p style="margin-top:12px"><button class="r">Сохранить ключ</button></p></form>`
-const igh=()=>`${S?.keys?.igbad?`<p class="red">${h(S.keys.igbad)}</p>`:''}<p>Без подключения я готовлю всё то же самое, но в нужное время вы сами выкладываете готовое кнопкой «Поделиться».</p><ol><li>В приложении Instagram: Настройки, «Тип аккаунта и инструменты», перейдите на профессиональный аккаунт. Для автоматических историй лучше «Бизнес».</li><li>С ноутбука (с VPN) откройте <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">developers.facebook.com/apps</a>, войдите через Facebook и создайте приложение. Сценарий: Manage messaging &amp; content on Instagram.</li><li>В меню приложения откройте Instagram, «API setup with Instagram login».</li><li>Добавьте разрешения instagram_business_basic, instagram_business_content_publish, instagram_business_manage_insights и instagram_business_manage_comments.</li><li>Добавьте свой аккаунт. Если попросит, примите приглашение на сайте Instagram: Настройки, «Приложения и сайты», «Приглашения для тестировщиков».</li><li>Нажмите Generate token, войдите в Instagram и скопируйте ключ. Он показывается один раз.</li></ol><p class="s dim">Проверка приложения в Meta не нужна, пока это только ваш аккаунт. Ключ живёт 60 дней, я продлеваю его сам.</p><form data-key="ig"><label for="k-ig">Ключ Instagram<input id="k-ig" name="k" type="password" autocomplete="off" required></label><p style="margin-top:12px"><button class="r">Подключить Instagram</button></p></form>`
+const igh=()=>`${S?.account?.username&&S.keys?.ig&&!S.keys.igbad?`<p class="big">Подключён: @${h(S.account.username)}</p>`:S?.igerr&&S.keys?.ig?`<p class="red">${h(S.igerr)}</p>`:S?.keys?.ig&&!S.keys.igbad?'<p class="big">Ключ сохранён, проверяю. Обычно это несколько минут.</p>':''}${S?.keys?.igbad?`<p class="red">${h(S.keys.igbad)}</p>`:''}<p>Без подключения я готовлю всё то же самое, но в нужное время вы сами выкладываете готовое кнопкой «Поделиться».</p><p style="margin-top:10px">Это делается один раз, минут за 20–30. Удобнее с ноутбука, в России нужен VPN.</p><h2 style="margin-top:22px">1. Аккаунт</h2><ol><li>В Instagram: Настройки, «Тип аккаунта и инструменты», перейдите на профессиональный аккаунт («Бизнес»).</li><li>Аккаунт должен быть открытым.</li></ol><h2 style="margin-top:22px">2. Приложение Meta</h2><ol><li>Откройте <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">developers.facebook.com/apps</a>, войдите через Facebook и нажмите Create App. Название любое, например smm.</li><li>Use cases: отметьте Manage messaging &amp; content on Instagram, Next.</li><li>Business: выберите портфолио или создайте новое, это бесплатно. Дальше Next и Create app.</li><li>Use cases, Customize, в меню слева API setup with Unified login.</li></ol><h2 style="margin-top:22px">3. Ваш Instagram в портфолио</h2><ol><li>Откройте <a href="https://business.facebook.com/settings/instagram-accounts" target="_blank" rel="noopener">настройки портфолио</a>: Accounts, Instagram accounts, Add, войдите в свой Instagram.</li></ol><h2 style="margin-top:22px">4. Ключ</h2><ol><li>В приложении Meta: Configure your app, Create new configuration. Оставьте System-user access token и срок Never.</li><li>Разрешения: instagram_basic, instagram_content_publish, instagram_manage_insights, instagram_manage_comments. Если есть в списке, добавьте pages_show_list, pages_read_engagement, business_management.</li><li>Generate access tokens, Add account, роль Instagram Tester, найдите свой логин, Add.</li><li>Примите приглашение на сайте <a href="https://www.instagram.com/accounts/manage_access/" target="_blank" rel="noopener">instagram.com</a> (в браузере, не в приложении): Настройки, Website permissions, Apps and websites, Tester invites.</li><li>Обновите страницу Meta, нажмите Generate token, выберите портфолио и свой аккаунт. Скопируйте ключ сразу: он показывается один раз и начинается с EAA.</li></ol><p class="s dim" style="margin-top:12px">Если у вас старое приложение Meta с пунктом API setup with Instagram login, его ключ (IGAA…) тоже подойдёт. Проверка приложения в Meta не нужна, пока это только ваш аккаунт. Ключ никому не показывайте.</p><form data-key="ig"><label for="k-ig">Ключ Instagram<input id="k-ig" name="k" type="password" autocomplete="off" required></label><p style="margin-top:12px"><button class="r">Подключить Instagram</button></p></form>`
 function setup(){const m=location.hostname.match(/^([\w-]+)\.github\.io$/),r=C?.repo||(m?m[1]+'/'+(location.pathname.split('/')[1]||m[0]):'');return`<div class="film"><div class="w" style="padding-block:28px"><h1>Мой SMM-менеджер</h1><p style="margin-top:12px;font-size:18px;max-width:32em">Вы добавляете фото и видео. Я монтирую Reels, карусели и истории, пишу подписи и составляю план. Вы согласуете: да, исправить или удалить.</p><p style="margin-top:20px"><button class="r" data-do="demo">Посмотреть на примере</button></p></div></div><div class="w"><section><h2>Подключение</h2><p><b>На iPhone сначала добавьте страницу на экран «Домой»</b> («Поделиться», «На экран „Домой“») и подключайтесь уже в появившемся приложении: у него своя память.</p><p style="margin-top:10px">Работаю на серверах GitHub, даже когда телефон выключен. Нужен ключ от вашего репозитория.</p><ol><li>Откройте <a href="https://github.com/settings/personal-access-tokens/new?name=SMM&description=SMM&contents=write&actions=write&workflows=write&secrets=write&expires_in=366" target="_blank" rel="noopener">создание ключа GitHub</a>.</li><li>Repository access: Only select repositories, затем этот репозиторий.</li><li>Permissions: Actions, Contents, Secrets, Workflows, у каждого Read and write.</li><li>Generate token, скопируйте и вставьте сюда.</li></ol><form id="cf"><label for="c-repo">Репозиторий<input id="c-repo" name="repo" value="${h(r)}" placeholder="логин/название" required autocapitalize="off" autocorrect="off"></label><label for="c-token">Ключ GitHub<input id="c-token" name="token" type="password" autocomplete="off" required></label><p id="cs" class="red" style="margin:12px 0"></p><button class="r">Подключить</button></form></section><section><h2>Уже подключали на другом устройстве?</h2><form id="kf"><label for="k-code">Код подключения<input id="k-code" name="code" type="password" autocomplete="off" required></label><p style="margin-top:12px"><button class="g">Войти по коду</button></p></form></section></div>`}
 const EMPTY={talk:[],refs:[],people:[],packs:{},portrait:{},study:{},ban:{p:[],v:[]},assets:[],items:[],strategy:{},growth:{followers:[],learn:[],report:'',hours:{}},account:{},done:[],log:[],keys:{},profile:{name:'',topic:'',audience:'',known:'',tone:'живой, искренний, без пафоса',taboo:'',goal:'',city:'',tz:'Europe/Moscow',week:{reel:4,carousel:2,post:1,story:7},autopilot:false,look:'flash',aiphoto:false,prompt:'',font:'modern',color:'#e8311a',ready:false,auto:true,fix:'',sample:'',start:''}}
 function steps(){if(S.keys?.ai||pend.some(p=>p.t=='keys'&&p.k=='ai'))return'';return`<div class="film"><div class="w" style="padding-block:20px"><h1>Подключаем ИИ</h1><p style="margin-top:10px">Он будет смотреть ваши снимки, монтировать и писать тексты. Это последний обязательный шаг.</p></div></div><div class="w"><section>${gemh()}</section></div>`}

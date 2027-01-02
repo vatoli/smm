@@ -16,7 +16,7 @@ E = os.environ.get
 REPO = E("GITHUB_REPOSITORY", "")
 GH_API = E("GH_API", "https://api.github.com"); RAW = E("RAW_BASE", "https://raw.githubusercontent.com")
 GEM = E("GEM_API", "https://generativelanguage.googleapis.com/v1beta")
-IG = E("IG_API", "https://graph.instagram.com"); IGV = IG + "/v25.0"
+IG = E("IG_API", "https://graph.instagram.com"); IGV = IG + "/v25.0"; FBV = E("FB_API", "https://graph.facebook.com") + "/v25.0"
 RUP = E("RUPLOAD", "https://rupload.facebook.com")
 FAST = bool(E("SMM_TEST"))
 PART = 20 * 1024 * 1024
@@ -92,7 +92,7 @@ PROMPT = """Convert the photo into an ultra-realistic night shot using an extrem
 Accurately preserve the face, pose, clothing, colors, background, and composition. Make the sky almost black, and the background 90-92% black. Make the subject of the shot brightly lit, with clear details and sharp, realistic shadows.
 Add an authentic digital camera texture. Do not use HDR, CGI, or artificial glow."""
 PROFILE = {"name": "", "topic": "", "audience": "", "known": "", "tone": "живой, искренний, без пафоса", "taboo": "", "goal": "", "city": "", "tz": "Europe/Moscow",
-           "week": {"reel": 4, "carousel": 2, "post": 1, "story": 7}, "autopilot": False, "look": "flash", "aiphoto": False, "prompt": PROMPT, "font": "modern", "color": "#e8311a", "ready": False, "auto": True, "fix": "", "sample": ""}
+           "week": {"reel": 4, "carousel": 2, "post": 1, "story": 7}, "autopilot": False, "look": "flash", "aiphoto": False, "prompt": PROMPT, "font": "modern", "color": "#e8311a", "ready": False, "auto": True, "fix": "", "sample": "", "start": ""}
 def load():
     global hub, S, K
     hub = Hub()
@@ -567,11 +567,30 @@ def besttime(day, kind, busy=()):
     for h in l:
         t = datetime(day.year, day.month, day.day, h, random.randint(2, 26), tzinfo=tz())
         if t > now() + timedelta(minutes=25) and all(abs((t - b).total_seconds()) > 5400 for b in busy): return t
+def first():
+    """С какого дня хозяин разрешил публиковать. Прошедшая дата уже ни на что не влияет."""
+    d = now().astimezone(tz()).date()
+    try: return max(d, datetime.strptime(S["profile"].get("start") or "", "%Y-%m-%d").date())
+    except ValueError: return d
+def restart(d, m):
+    """Новая дата старта: переносим всё, что ещё не вышло. m — даты, которые хозяин уже видит на экране."""
+    S["profile"]["start"] = str(d)[:10]; S["last"].pop("plan", None); L = sorted([x for x in S["items"] if x["status"] in ("review", "scheduled", "manual")], key=lambda x: x["at"]); rest = []
+    for x in L:
+        x["tries"] = 0
+        if x["status"] == "manual": x["status"] = "scheduled"
+        try: t = dt(m[x["id"]]); x["at"] = iso(t) if t > now() else 1 / 0
+        except Exception: rest.append(x)
+    busy = [dt(x["at"]) for x in L if x not in rest]; f = first()
+    for x in rest:                                         # смонтированное уже после того, как экран обновлялся
+        st = x["kind"] == "story"; n_ = lambda q: sum(1 for y in L if y not in rest[rest.index(x):] and (y["kind"] == "story") == st and dt(y["at"]).astimezone(tz()).date() == q)
+        t = next((t for q in (f + timedelta(days=i) for i in range(90)) if not n_(q) for t in [besttime(q, x["kind"], busy)] if t), None) or now() + timedelta(days=90); x["at"] = iso(t); busy.append(t)
+    if S["holes"]: S["holes"] = []; S["force"] = True
+    log(f"Новая дата старта: {first():%d.%m}. Перенёс публикаций: {len(L)}")
 def slots(force=False):
-    span = 14 if force else 7; p = {k: int(v) * span // 7 for k, v in S["profile"]["week"].items()}; n = now(); end = n + timedelta(days=span)
+    span = 14 if force else 7; p = {k: int(v) * span // 7 for k, v in S["profile"]["week"].items()}; n = now(); day0 = first(); end = max(n, datetime(day0.year, day0.month, day0.day, tzinfo=tz())) + timedelta(days=span)
     live = [x for x in S["items"] if x["status"] in ("scheduled", "review", "publishing") and dt(x["at"]) > n - timedelta(hours=1)]
     busy = [dt(x["at"]) for x in live]; pub = [dt(x["at"]) for x in S["items"] if x["status"] == "published" and x["kind"] != "story"]
-    day0 = n.astimezone(tz()).date(); days = [day0 + timedelta(days=i) for i in range(span)]; o = []
+    days = [day0 + timedelta(days=i) for i in range(span)]; o = []
     left = {a["id"]: (max(0, 2 - a["used"]) * (1 if a["type"] == "video" else .34)) for a in usable() if a["ai"]["q"] >= 2 and not a["ai"]["check"]}
     cap = math.floor(sum(left.values()) + .35)
     need = {k: max(0, int(p.get(k, 0)) - sum(1 for x in live if x["kind"] == k and dt(x["at"]) < end)) for k in ("reel", "carousel", "post", "story")}
@@ -639,7 +658,7 @@ def fix(x, kind, at):
     if bad and not it["check"]: it["check"] = bad[0]
     if any(P(p) and not P(p)["ok"] for i in it["used"] for p in A(i)["ai"].get("ppl", [])): it["check"] = (it["check"] + " " if it["check"] else "") + "В кадре есть другие люди. Согласуйте, если они не против."
     return it
-def settle(it): it["status"] = "scheduled" if S["profile"]["autopilot"] and not it["check"] else "review"
+def settle(it): it["lv"] = LOOKV; it["status"] = "scheduled" if S["profile"]["autopilot"] and not it["check"] else "review"
 def funpool(): return [a for a in usable() if a["type"] == "photo" and a["ai"].get("me") and not a["ai"].get("ppl") and a["ai"]["q"] >= 5]
 FUNF = '''{"title":"рабочее название","hook":"зацепка","caption":"черновик подписи: одна фраза с самоиронией","hashtags":["3–5"],"why":"почему этим поделятся","cover":"до 28 знаков","scenes":[{"asset":"id фото хозяина","top":"подводка до 55 знаков","bottom":"неожиданная развязка до 45 знаков"}] — 3 или 4 сцены, одна сквозная шутка с усилением к финалу}'''
 def funmake(slots_, cur=None, wish=""):
@@ -822,39 +841,12 @@ def block(d, x, y, l, f, fill, lh=1.14, anchor="l", stroke=0):
     for i, t in enumerate(l): d.text((x, y + i * s), t, font=f, fill=fill, anchor=anchor + "a", stroke_width=stroke, stroke_fill=(0, 0, 0))
     return y + len(l) * s
 LOOK = {"flash": (1.08, .92, (1, 1, 1)), "natural": (1.03, 1.05, (1, 1, 1)), "warm": (1.03, 1.05, (1.05, 1.0, .93)), "cool": (1.05, .97, (.95, 1.0, 1.06)), "film": (.94, .88, (1.03, 1.0, .95)), "bw": (1.12, 0, (1, 1, 1))}
-def human_mask(im):
-    """Силуэт человека 320x320; None, если модель недоступна."""
-    try:
-        import onnxruntime as ort
-        p = TMP / "seg.onnx"
-        if not p.exists():
-            q = requests.get("https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net_human_seg.onnx", timeout=300); q.raise_for_status(); p.write_bytes(q.content)
-        if not hasattr(human_mask, "s"): human_mask.s = ort.InferenceSession(str(p), providers=["CPUExecutionProvider"])
-        x = np.asarray(im.convert("RGB").resize((320, 320), Image.LANCZOS), dtype=np.float32); x = (x / max(x.max(), 1) - [.485, .456, .406]) / [.229, .224, .225]
-        return human_mask.s.run(None, {human_mask.s.get_inputs()[0].name: x.transpose(2, 0, 1)[None].astype(np.float32)})[0][0, 0]
-    except Exception as e: say("mask", e); return None
 # ---------- «ночная вспышка»: подогнана по паре снимков хозяина до и после ----------
 def box(a,r):
     a=np.pad(a,((r+1,r),(r+1,r)),mode='edge').cumsum(0).cumsum(1);n=2*r+1
     return (a[n:,n:]-a[:-n,n:]-a[n:,:-n]+a[:-n,:-n])/(n*n)
-def guided(g,m,r,e):
-    mg,mm=box(g,r),box(m,r);v=box(g*g,r)-mg*mg;c=box(g*m,r)-mg*mm;a=c/(v+e);b=mm-a*mg
-    return box(a,r)*g+box(b,r)
 W_=np.array([.299,.587,.114])
 # Веса маленькой сети, обученной на паре «до и после» хозяина: переводит красный свет зала в вид ночной вспышки.
-NET = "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"
-def net():
-    if not hasattr(net, "p"):
-        import zlib
-        b = np.frombuffer(zlib.decompress(base64.b64decode(NET)), "<f2").astype(np.float32); net.p, i = [], 0
-        for sh in [[17], [17], [17, 80], [80], [80, 48], [48], [48, 3], [3]]: n = int(np.prod(sh)); net.p.append(b[i:i + n].reshape(sh)); i += n
-    return net.p
-def sm(a,gd,r,e): return np.stack([guided(gd,a[...,c],r,e) for c in range(3)],-1)
-def feats(A,m,s):
-    """s — масштаб относительно ширины 900"""
-    g=A.max(-1);S=sm(A,g,max(2,round(5*s)),4e-4).clip(0,1);b=lambda r:np.stack([box(A[...,c],max(1,round(r*s))) for c in range(3)],-1)
-    b1,b2=b(12),b(45);k=S.sum(-1,keepdims=True)+.03
-    return S,np.concatenate([S,np.sqrt(S),S/k,b1,b2/(b2.sum(-1,keepdims=True)+.03),m[...,None],(m*box(m,max(1,round(20*s))))[...,None]],-1)
 def lamps(A,m,s=1.):
     """Светящиеся лампы и вывески на фоне заменяем соседним тоном: при вспышке их не видно."""
     lo,hi=A.min(-1),A.max(-1);up=(np.arange(A.shape[0])<A.shape[0]*.55)[:,None];rd=(A[...,1]<.45)&(A[...,2]<.38);e=((lo>.88)&up|(hi>.94)&rd)&(m<.1);e=e|((hi>.72)&rd&up&(m<.1)&(box(e.astype(np.float64),max(2,round(7*s)))>.02));thin=box(e.astype(np.float64),max(4,round(24*s)))<.55
@@ -866,102 +858,86 @@ def lamps(A,m,s=1.):
         for c in range(3):v[...,c]+=ok*box(A[...,c]*keep,max(2,round(r*s)))/k
         w+=ok
     v/=np.maximum(w,1e-6)[...,None];return A*(1-d[...,None])+v*.8*d[...,None],d
-def redroom(x, m):
-    """x: 0–255, m — человек. Возвращает снимок в стиле хозяина."""
-    s_ = min(x.shape[:2]) / 900; A = x.astype(np.float64) / 255; A = (A / max(.35, np.percentile(A.max(-1), 99.3))).clip(0, 1); A, _ = lamps(A, m, s_); S_, F = feats(A, m, s_); mu, sd, *P = net(); o = np.zeros_like(A)
-    for y in range(0, len(A), 200): X = ((F[y:y + 200] - mu) / sd).clip(-4, 4).astype(np.float32); o[y:y + 200] = (np.tanh(np.tanh(X @ P[0] + P[1]) @ P[2] + P[3]) @ P[4] + P[5]).clip(0, 1) ** 2
-    ld = np.log((A.max(-1) + .02) / (S_.max(-1) + .02)).clip(-.5, .5); return 255 * (o * np.exp(ld * (1.5 * m + .35 * (1 - m)))[..., None]).clip(0, 1)
 # ---------- обычный свет: фон гаснет от человека к краям, тень от вспышки; числа подобраны по парам хозяина ----------
-def fholes(m):
-    """Телефон у лица и прочие дыры внутри силуэта — это тоже человек"""
-    H,W=m.shape;k=300/max(H,W);h,w=max(8,int(H*k)),max(8,int(W*k));q=np.asarray(Image.fromarray(m.astype('float32')).resize((w,h),Image.BILINEAR))>.5;f=np.zeros((h+2,w+2),bool);o=np.ones((h+2,w+2),bool);o[1:-1,1:-1]=~q;f[0]=1;f[-1]=1;f[:,0]=1;f[:,-1]=1
-    for _ in range(4*(h+w)):
-        n=f.copy();n[1:]|=f[:-1];n[:-1]|=f[1:];n[:,1:]|=f[:,:-1];n[:,:-1]|=f[:,1:];n&=o
-        if (n==f).all():break
-        f=n
-    d=(o&~f)[1:-1,1:-1];ys=np.where(q.any(1))[0];d[int(ys[0]+.33*(ys[-1]-ys[0])):]=0 # ниже — просвет между рукой и телом
-    if not d.any() or d.sum()>.12*q.sum(): return m
-    d=box(d.astype(np.float64),1)>.05;d=np.asarray(Image.fromarray((d*255).astype('uint8')).resize((W,H),Image.BICUBIC))/255.;return np.maximum(m,np.clip(d*1.5,0,1))
-def legs(A,m):
-    """Ноги за перилами или скамьёй сеть теряет: ищем кожу под силуэтом, сравнивая её с полом по бокам"""
-    H,W=m.shape;b=m>.5;row=np.where(b.mean(1)>.05)[0]
-    if not len(row) or row[-1]>.96*H or row[-1]<.5*H: return m
-    y0=row[-1];xs=np.where(b[int(y0-.04*H):y0].any(0))[0]
-    if not len(xs): return m
-    s=min(H,W)/900;x0,x1=xs[0],xs[-1];w=x1-x0;c=A/(A.sum(-1,keepdims=True)+.03);r=max(2,round(5*s));c=np.stack([box(c[...,k],r) for k in(0,1)],-1);L=A@W_
-    k=c[b&(L>.35)&(c[...,0]>.38)&(c[...,0]<.52)]
-    if len(k)<.02*b.sum(): return m
-    sk=np.median(k,0);z=c[y0+3:]
-    if len(z)<8: return m
-    a,e=max(1,x0-int(.1*w)),min(W-1,x1+int(.1*w));rf=np.array([np.median(np.concatenate([q[:a,1],q[e:,1]])) for q in z]);rf=box(np.repeat(rf[:,None],3,1),max(1,round(3*s)))[:,1:2]
-    o=np.clip(((rf+sk[1])/2-z[...,1])/.006+.5,0,1)*np.clip((rf-sk[1]-.01)/.006,0,1)*(z[...,0]>.4)*(L[y0+3:]>.12);o[:,:max(0,x0-int(.05*w))]=0;o[:,x1+int(.05*w):]=0;R=max(2,round(5*s));o=(box(o,R)>.5).astype(float);o=(box(o,3*R)>.17)*o;dn=np.cumsum(o>0,0)>4*R;o=o*(np.cumsum(dn&(o==0),0)<R);u=np.zeros_like(o);h=min(3*R,len(o)-1);u[:-h]=o[h:];o=np.maximum(o,u*(z[...,1]<(rf+sk[1])/2+.002)*(z[...,0]>.39));o=box(o,max(1,round(2*s)))
-    if not .02<(o>.5).sum()/(o.shape[0]*w)<.8: return m
-    g=np.zeros_like(m);g[y0+3:]=o;return np.maximum(m,.88*np.clip(guided(L,g,max(3,round(8*s)),1e-3)*1.6-.3,0,1)*(g>.02))
-def frim(m,s):
-    """Чуть подрезаем край, чтобы светлый фон не оставлял кайму"""
-    return np.clip((box(m,max(1,round(2*s)))-.5)/.42,0,1)
 def fshift(m,dx,dy):
     o=np.zeros_like(m);H,W=m.shape;o[dy:,dx:]=m[:H-dy,:W-dx];return o
 FQ = {'bk': 0.584, 'bg': 1.11, 'pw': 1.25, 'near': 0.95, 'far': 0.286, 'top': 0.526, 'sat': 1.452, 'red': 1.1, 'sh': 0.38, 'ex': 1.02, 'gm': 0.942, 'ct': 0.32, 'warm': 1.023, 'psat': 1.057, 'col': 0.85, 'bot': 1.5, 'neu': 0.65}
 def fpre(A,m):
     H,W=m.shape;med_=np.median((A@W_)[m<.2]) if (m<.2).any() else .2;s=min(H,W)/900;R=lambda v:max(1,round(v*s));L=A@W_;bg=1-m;n=box(bg,R(60))+1e-3;B=np.maximum(box(L*bg,R(60))/n,.004);k=np.maximum(L,.004)/B
-    small=lambda r:box(m,R(r));near=np.clip(small(90)*.5+box(small(160),R(160))*1.6,0,1);yy=np.linspace(0,1,H)[:,None]
+    small=lambda r:box(m,R(r));near=np.clip(small(90)*.5+box(small(160),R(160))*1.6,0,1);yy=np.linspace(0,1,H)[:,None];o_=m<.2;sa_=np.median(((A.max(-1)-A.min(-1))/(A.max(-1)+.02))[o_]) if o_.any() else 0;near=near*(1-.8*np.clip((med_-.36)/.12,0,1)*np.clip((.42-sa_)/.1,0,1))
     sh=box(box(fshift(m,R(38),R(14)),R(5)),R(4))*bg;mx,mn=A.max(-1),A.min(-1);rd=np.clip((A[...,0]-np.maximum(A[...,1],A[...,2]))/(mx+.02)*3-.75,0,1);rd=rd*np.clip(1-3*m,0,1);sky=np.clip((A[...,2]-A[...,0]+.10)/.14,0,1)*np.clip((L-.42)/.2,0,1)*np.clip((med_-.4)/.15,0,1);rd=np.maximum.reduce([rd,np.clip(box(rd,R(16))*2.2-.6,0,1),.95*np.clip(box(rd,R(30))*16-.5,0,1)*np.clip((L-.5)/.15,0,1)*np.clip((.35-(mx-mn)/(mx+.02))/.1,0,1)])
     ys=np.where((m>.5).any(1))[0];lowr=np.clip((yy-(ys[-1]/H if len(ys) else 1)+.12)/.12,0,1)
     med=np.median(L[m<.2]) if (m<.2).any() else .2;hot=np.percentile(L[m>.6],95) if (m>.6).any() else .8
     return dict(A=A,m=m,L=L,B=B,k=k,near=near,yy=yy,sh=sh,rd=rd,med=med,hot=hot,low=lowr,sky=box(sky*(1-m),R(12)))
-def fgo(z,q):
+def back(z,q):
     A,m,L=z['A'],z['m'],z['L'];l=np.maximum(L,.004)
     n=q['bk']*z['B']**q['bg']*z['k']**q['pw'];f=q['far']+(q['near']-q['far'])*z['near'];f=f*(1-(1-q['top'])*np.clip(1-z['yy']/.6,0,1)*(1-z['near']));big=np.clip(z['B']/(z['med']+.06)-1.2,0,1.5)/1.5*np.clip((.75-z['yy'])/.1,0,1)*(1-z['rd']);f=f*(1-min(q['col'],1)*big);f=f*(1+(q['bot']-1)*z['low']);f=f+(np.maximum(f,.75)-f)*z['rd'];n=n*(1+q['red']*z['rd'])*f*(1-.72*z['sky'].clip(0,1))*(1-(1-q['sh'])*z['sh']);n=np.where(n<.7,n,.7+.3*np.tanh((n-.7)/.3))
     g=n[...,None]+(A*(n/l)[...,None]-n[...,None])*q['sat']
-    e=q['ex']*np.clip(.72/max(z['hot'],.2),.8,2.);p=(A*e)**q['gm'];sk=(np.clip((A[...,0]-A[...,2]-.06)/.08,0,1)*np.clip((A[...,0]-A[...,1]-.04)/.05,0,1))[...,None];p=p*(1+sk*np.array([.02,-.03,-.005]));p=p*np.array([q['warm'],1,1/q['warm']]);pl=(p@W_)[...,None];ds=np.clip(pl*4-.2,0,1);p=pl+(p-pl)*(.55+(q['psat']-.55)*ds);rr=max(3,round(min(L.shape)/90));Ab=np.stack([box(A[...,c],rr) for c in range(3)],-1);sa=1-Ab.min(-1)/(Ab.max(-1)+.02);t=np.clip((.30-sa)/.16,0,1)*np.clip((L-.3)/.15,0,1)*np.clip((.06-Ab[...,0]+Ab[...,1])/.04,0,1);t=guided(L,t,rr,1e-3).clip(0,1)[...,None];p=p+t*q['neu']*((pl*1.0+np.array([-.01,0,.015]))*(1+.8*np.clip(pl-.35,0,.4))-p);p=np.where(p<.8,p,.8+.2*np.tanh((p-.8)/.2));p=p.clip(0,1);p=p+(p*p*(3-2*p)-p)*q['ct']
-    M=m[...,None];return (p*M+g*(1-M)).clip(0,1)
-def cguided(I,p,r,eps):
-    """Уточнение края по цвету, а не по яркости: русые волосы на тёмной стене отличаются только оттенком"""
-    I=I*np.array([1.,1.,1.]);b=lambda x:box(x,r);mu=np.stack([b(I[...,c]) for c in range(3)],-1);mp=b(p);S=np.empty(p.shape+(3,3))
-    for a in range(3):
-        for c in range(a,3): S[...,a,c]=S[...,c,a]=b(I[...,a]*I[...,c])-mu[...,a]*mu[...,c]
-    S+=np.eye(3)*eps;v=np.stack([b(I[...,c]*p)-mu[...,c]*mp for c in range(3)],-1);k=np.linalg.solve(S,v[...,None])[...,0];d=mp-(k*mu).sum(-1)
-    return (np.stack([b(k[...,c]) for c in range(3)],-1)*I).sum(-1)+b(d)
-def keep(g,q,r):
-    """Внутри силуэта сети дыр быть не может, далеко снаружи не может быть человека; спорной остаётся узкая полоса края"""
-    c=box(q,r);return np.clip(g,np.clip((c-.62)/.2,0,1),np.clip((c-.04)/.2,0,1))
-def sil(im):
-    W,H=im.size;raw=human_mask(im)
-    if raw is None or not (raw>.5).mean()>.02: return None
-    k=min(1,900/max(W,H));sz=(int(W*k),int(H*k));A=np.asarray(im.convert('RGB').resize(sz,Image.BILINEAR),dtype=np.float64)/255;q=np.asarray(Image.fromarray(raw.astype('float32')).resize(sz,Image.BICUBIC),dtype=np.float64).clip(0,1);q=np.clip((q-.2)/.6,0,1);r=max(3,int(min(sz)*.010))
-    m=q;C=np.stack([np.sqrt(A[...,0]),np.sqrt(A[...,1]),np.sqrt(A[...,2])],-1);C=np.stack([C@W_,(C[...,0]-C[...,2])*1.6,(C[...,1]-(C[...,0]+C[...,2])/2)*1.6],-1)
-    m=keep(cguided(C,q,r,3e-4),q,r);m=np.clip((m-.2)/.6,0,1);m=m*m*(3-2*m)
-    # светлый пол или стена, попавшие внутрь края (между шортами), — не человек
-    w=max(6,int(min(sz)*.035));L=A@W_;c=lambda z:np.stack([box(A[...,k]*z,w) for k in range(3)],-1)/(box(z,w)[...,None]+1e-3);h=(m>.5).astype(np.float64);P,B=c(h),c(1-h);on=np.clip(((B-P)@W_-.08)/.05,0,1)*(box(1-h,w)>.02)*np.clip((.97-box(q,w))/.05,0,1)
-    x=np.clip((.09-np.abs(A-B).max(-1))/.03,0,1)*np.clip((L-P@W_-.06)/.04,0,1);v=max(3,int(min(sz)*.008));m=m*(1-np.clip((box(box(on*x,v),v)-.27)/.16,0,1))
-    # чужой синий предмет, прилипший к краю силуэта
-    bl=(A[...,2]-A[...,0]>.09)&(A[...,2]>.2)&(m>.3)&(box(q,max(4,int(min(sz)*.045)))<.9)
-    if 0<bl.sum()<.02*(m>.5).sum(): w=max(4,int(min(sz)*.012));m=m*(1-np.clip(box(np.clip(box(bl.astype(np.float64),w)*4,0,1),2)*(1.6-1.5*np.clip((box(q,3*w)-.86)/.1,0,1)),0,1)*np.clip((.05-A[...,0]+A[...,2])/.05,0,1))
-    return np.asarray(Image.fromarray(m.astype('float32')).resize((W,H),Image.BICUBIC)).clip(0,1)
-def even(y,x,m):
-    """Красный свет почти стирает оттенки, и цвет ложится разводами. Рисунок оставляем, оттенок кожи и волос выравниваем"""
-    H,W=m.shape;k=min(1,900/max(H,W));sz=(int(W*k),int(H*k));R=lambda a:np.stack([np.asarray(Image.fromarray(a[...,c].astype('float32')).resize(sz,Image.BILINEAR),dtype=np.float64) for c in range(3)],-1)/255
-    U=lambda a:np.asarray(Image.fromarray(a.astype('float32')).resize((W,H),Image.BICUBIC),dtype=np.float64);Y,X=R(y),R(x);l=(Y@W_);C=Y-l[...,None];M=np.asarray(Image.fromarray(m.astype('float32')).resize(sz,Image.BILINEAR),dtype=np.float64);r=max(4,int(min(sz)*.016))
-    xl=X.sum(-1,keepdims=True)+.06;F=np.concatenate([np.sqrt(X[...,:1])*.5,X[...,1:]/xl*3],-1);w=np.clip(M,0,1)*np.clip(l/.08,.05,1);dn=np.maximum(cguided(F,w,r,1.2e-3),.05);G=np.stack([cguided(F,w*C[...,c]/(l+.03),r,1.2e-3)/dn for c in range(3)],-1);far=np.clip(dn/.3,0,1)[...,None];G=(G*far+C/(l+.03)[...,None]*(1-far)).clip(-.8,1.5);Cs=G*(l+.03)[...,None]
-    # телефон и белые вещи не трогаем: их цвет не должен потечь на пальцы
-    ph=np.clip(box(((l>.5)&(Y.max(-1)-Y.min(-1)<.22)&(M>.5)).astype(np.float64),r)*2.5-1.2,0,1);ph=box(ph,2)
-    n=np.clip((l-.06)/.06,0,1)*np.clip((.62-l)/.12,0,1);over=np.maximum(Cs[...,1:]-Cs[...,:1]*.55,0)*n[...,None];Cs[...,1:]-=over;Cs[...,0]+=.35*over.sum(-1)
-    D=np.stack([U(Cs[...,c]) for c in range(3)],-1)*255;L=(y@W_)[...,None];return y+(L+D-(D@W_)[...,None]-y)*(m*U(1-ph).clip(0,1))[...,None]
+    return g.clip(0,1)
+MODELS={'rr':('PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx',107479165),'rm':('PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx',14975696),'is':('danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx',178648008)}
+def onnx(k):
+    """Сети, которые вырезают человека; скачиваются один раз за запуск"""
+    c=onnx.__dict__.setdefault('c',{})
+    if k not in c:
+        import onnxruntime as ort
+        u,n=MODELS[k];p=TMP/(k+'.onnx')
+        for t in range(3):
+            if p.exists() and p.stat().st_size==n: break
+            try:
+                with requests.get('https://github.com/'+u,timeout=300,stream=True) as q:
+                    q.raise_for_status()
+                    with open(p,'wb') as f:
+                        for b in q.iter_content(1<<20): f.write(b)
+            except Exception as e: say('model',k,e);time.sleep(0 if FAST else 5)
+        if not p.exists() or p.stat().st_size!=n: raise RuntimeError('не скачалась сеть '+k)
+        c[k]=ort.InferenceSession(str(p),providers=['CPUExecutionProvider'])
+    return c[k]
+def rvm(k,im,st=None,rep=1,tgt=512):
+    x=np.asarray(im,np.float32).transpose(2,0,1)[None]/255;d=np.array([min(1,tgt/max(x.shape[2:]))],np.float32);r=st or [np.zeros((1,1,1,1),np.float32)]*4;s=onnx(k)
+    for _ in range(rep): _f,a,*r=s.run(['fgr','pha','r1o','r2o','r3o','r4o'],{'src':x,'r1i':r[0],'r2i':r[1],'r3i':r[2],'r4i':r[3],'downsample_ratio':d})
+    return a[0,0],r
+def rsz(a,sz,how=Image.BICUBIC): return np.asarray(Image.fromarray(a.astype('float32')).resize(sz,how),dtype=np.float64)
+def isn(im):
+    x=np.asarray(im.resize((1024,1024),Image.BICUBIC),np.float32)/255-.5;s=onnx('is');r=s.run(None,{s.get_inputs()[0].name:x.transpose(2,0,1)[None]})[0][0,0];return rsz(r,im.size).clip(0,1)
+def matte(im):
+    """Человек с волосами и полупрозрачным краем: три сети голосуют, ошибка одной не проходит. None — человека нет"""
+    im=im.convert('RGB');W,H=im.size;k=min(1,1600/max(W,H));j=im if k==1 else im.resize((int(W*k),int(H*k)),Image.LANCZOS);a=rvm('rr',j,rep=3)[0];b=rvm('rm',j,rep=3)[0]
+    if max((a>.5).mean(),(b>.5).mean())<.012: return None
+    c=isn(j);m=np.median(np.stack([a,b,c]),0).astype(np.float64);r=max(3,round(min(j.size)*.012))
+    # сеть для волос точнее у края, остальные две нужны, чтобы не терять куски тела
+    core=box(m,r);edge=np.clip(1-np.abs(core-.5)*2.4,0,1);ok=np.clip(1-np.abs(box(a.astype(np.float64),r)-core)*6,0,1);m=m*(1-edge*ok)+a*edge*ok
+    if (m>.5).mean()<.012: return None
+    return (m if k==1 else rsz(m,(W,H))).clip(0,1)
+def split(A,m):
+    """Разделяет край на цвет человека и цвет фона, чтобы светлое небо не просвечивало сквозь волосы"""
+    s=min(m.shape)/900;F,B=A,A
+    for r in (max(4,round(26*s)),max(2,round(5*s))):
+        q=m**2+1e-5;p=(1-m)**2+1e-5;bl=lambda a,w:np.stack([box(a[...,c]*w,r) for c in range(3)],-1)/box(w,r)[...,None];f,b=bl(F,q),bl(B,p);d=A-m[...,None]*f-(1-m)[...,None]*b;M=m[...,None];k=M*M+(1-M)**2+1e-4;F=(f+M*d/k).clip(0,1);B=(b+(1-M)*d/k).clip(0,1)
+    u=np.clip((m-.97)/.03,0,1)[...,None];v=np.clip((.03-m)/.03,0,1)[...,None];return F*(1-u)+A*u,B*(1-v)+A*v
+def curve(L,hot,ex=1.06,gm=.9,ct=.34):
+    p=(L*ex*np.clip(.72/max(hot,.2),.85,1.9))**gm;p=np.where(p<.8,p,.8+.2*np.tanh((p-.8)/.2)).clip(0,1);return p+(p*p*(3-2*p)-p)*ct
+def body(F,m):
+    """Весь человек проходит через одну плавную кривую яркости, цвет только чуть насыщается: пятнам взяться неоткуда"""
+    L=F@W_;hot=np.percentile(L[m>.6],95) if (m>.6).any() else .8;n=curve(L,hot);g=(n/np.maximum(L,.02))[...,None];C=(F-L[...,None])*np.minimum(g,1.7);o=(n[...,None]+C*1.1)*np.array([1.03,1,1.02]);return (o*(n/np.maximum(o@W_,.01)).clip(.8,1.2)[...,None]).clip(0,1)
+RED=np.array([[-.27,-.10,-.09],[1.07,.59,.77],[.65,.45,-.05],[-.31,-.10,.29],[.10,0,-.14],[-.03,.08,-.08],[-.11,.01,.28],[-.03,.07,-.07],[-.09,.05,.13],[-.08,.03,.12]])
+def unred(F,m):
+    """Красный свет зала: одна плавная цветовая карта на всего человека, подобрана по паре хозяина"""
+    k=max(.35,np.percentile(F.max(-1)[m>.6],98)) if (m>.6).any() else 1;x=np.sqrt((F/k).clip(0,1));r,g,b=x[...,0],x[...,1],x[...,2];y=(np.stack([np.ones_like(r),r,g,b,r*r,g*g,b*b,r*g,r*b,g*b],-1)@RED).clip(0,1)**2
+    l=(y@W_)[...,None];c=y-l;s=min(m.shape)/900;R=max(3,round(7*s));w=m+1e-3;q=np.stack([box(c[...,i]/(l[...,0]+.05)*w,R) for i in range(3)],-1)/box(w,R)[...,None]*(l+.05);return (l+.5*c+.5*q).clip(0,1)
 def flash(im,mask=None,seed=1):
-    im=im.convert('RGB');x=np.asarray(im,dtype=np.float32);H,W=x.shape[:2];L=x@W_
-    m=sil(im) if mask is None else mask
-    if m is not None and mask is None and (m<.3).any() and (m>.6).any() and ((b_:=np.median(L[m<.3]))<11 or b_<34 and b_<.16*np.percentile(L[m>.6],90)): return im      # снимок уже обработан так же
-    mr,mg,_=x.reshape(-1,3).mean(0)+1;red=float(np.clip((.85-mg/mr)/.32,0,1)) if m is not None else 0;red=float(np.clip((red-.35)/.3,0,1));x0=x
-    if m is not None and red<1:           # белые лампы гасим, красные таблички и подсветку оставляем
-        k_=max(4,int(min(H,W)*.04));nr=np.clip(box(((x[...,0]>110)&(x[...,0]>1.7*np.maximum(x[...,1],x[...,2]))).astype(np.float64),k_)*30,0,1)[...,None]*(1-red);x=(x*nr+(1-nr)*lamps(x.astype(np.float64)/255,m,min(H,W)/900)[0]*255).astype(np.float32);L=x@W_
+    im=im.convert('RGB');x=np.asarray(im,dtype=np.float64)/255;H,W=x.shape[:2];L=x@W_;m=matte(im) if mask is None else mask
+    if m is not None and (m<.3).any() and (m>.6).any() and ((b_:=255*np.median(L[m<.3]))<11 or b_<34 and b_<.16*255*np.percentile(L[m>.6],90)): return im      # снимок уже обработан так же
     if m is None:                      # человека нет: вспышка в центр, края темнее
-        yy,xx=np.mgrid[0:H,0:W];d=np.hypot((xx-W/2)/(W*.62),(yy-H*.5)/(H*.62));fall=np.clip(1.12-.62*d**2,.3,1.12)[...,None];y=255*(x/255)**1.08*fall
+        yy,xx=np.mgrid[0:H,0:W];d=np.hypot((xx-W/2)/(W*.62),(yy-H*.5)/(H*.62));y=x**1.08*np.clip(1.12-.62*d**2,.3,1.12)[...,None]
     else:
-        s_=min(H,W)/900;a_=x.astype(np.float64)/255;y=255*fgo(fpre(a_,frim(legs(a_,fholes(m)),s_) if mask is None else m),FQ)
-        if red>0: y=even(redroom(x0,m),x0,m)*red+y*(1-red)
-    y=Image.fromarray(y.clip(0,255).astype('uint8'));y=y.filter(ImageFilter.UnsharpMask(max(2,W//270),22,2)).filter(ImageFilter.UnsharpMask(1,45,2))
-    a=np.asarray(y,dtype=np.float32);r=np.random.default_rng(seed);n=r.normal(0,1,(H,W,1))*2.6+r.normal(0,1,(H,W,3))*1.1;return Image.fromarray((a+n*(.55+.45*(a.mean(2,keepdims=True)/255))).clip(0,255).astype('uint8'))
+        mr,mg,_=x.reshape(-1,3).mean(0)*255+1;red=float(np.clip(((.85-mg/mr)/.32-.35)/.3,0,1));F,B=split(x,m);k_=max(4,int(min(H,W)*.04))
+        nr=np.clip(box(((x[...,0]>.43)&(x[...,0]>1.7*np.maximum(x[...,1],x[...,2]))).astype(np.float64),k_)*30,0,1)[...,None]*(1-red);B=B*nr+(1-nr)*lamps(B,m,min(H,W)/900)[0]
+        g=back(fpre(B,m),FQ);p=body(F,m)
+        if red>0: p=unred(F,m)*red+p*(1-red)
+        M=m[...,None];y=p*M+g*(1-M)
+    y=Image.fromarray((y.clip(0,1)*255).astype('uint8')).filter(ImageFilter.UnsharpMask(max(2,W//270),14,3)).filter(ImageFilter.UnsharpMask(1,25,3))
+    a=np.asarray(y,dtype=np.float32);r=np.random.default_rng(seed);n=r.normal(0,1,(H,W,1))*2.2+r.normal(0,1,(H,W,3))*.8;return Image.fromarray((a+n*(.5+.5*(a.mean(2,keepdims=True)/255))).clip(0,255).astype('uint8'))
+
 def aiflash(a):
     """То же через Gemini, по промту хозяина. Платно; результат храним, чтобы не платить дважды."""
     p = "f/" + a["id"]
@@ -1000,7 +976,7 @@ def vlut(a, t0, t1, who=None, C=None):
     n = 17; c = np.full((n,) * 3, 1e-3); v = np.zeros((n, n, n, 3)); g = np.stack(np.meshgrid(*[np.linspace(0, 1, n)] * 3, indexing="ij"), -1); l = g @ W_; v += (g * (np.clip(l, 0, 1) ** .7)[..., None]) * 1e-3
     for k in (.15, .5, .85):
         C = {} if C is None else C
-        if k not in C: f = frame(a, t0 + (t1 - t0) * k); f.thumbnail((720, 720)); C[k] = f, sil(f) if who is not None else None, np.asarray(flash(f), dtype=np.float64) / 255
+        if k not in C: f = frame(a, t0 + (t1 - t0) * k); f.thumbnail((720, 720)); h = matte(f); C[k] = f, h if who is not None else None, np.asarray(flash(f, h), dtype=np.float64) / 255
         f, h, y = C[k]; u = np.ones(f.width * f.height) if h is None else np.clip((h if who else 1 - h) * 1.6 - .6, 0, 1).reshape(-1); x = np.asarray(f, dtype=np.float64) / 255; i = np.rint(x.reshape(-1, 3) * (n - 1)).astype(int); q = i[:, 0] * n * n + i[:, 1] * n + i[:, 2]
         c += np.bincount(q, u, minlength=n ** 3).reshape(c.shape)
         for z in range(3): v[..., z] += np.bincount(q, u * y.reshape(-1, 3)[:, z], minlength=n ** 3).reshape(c.shape)
@@ -1011,37 +987,14 @@ def vlut(a, t0, t1, who=None, C=None):
     for k in range(6): w, v = bl(w), bl(v); tw += w * .35 / (k + 1); tv += v * .35 / (k + 1)
     o = (tv / tw[..., None]).clip(0, 1); p = TMP / f"lut{nid()}.cube"
     p.write_text(f"LUT_3D_SIZE {n}\n" + "\n".join("%.5f %.5f %.5f" % tuple(o[r_, g_, b_]) for b_ in range(n) for g_ in range(n) for r_ in range(n)) + "\n"); return p
-def flow(a, b, R=7):
-    """Куда сместилась каждая точка: b(p) ≈ a(p + сдвиг). Картинки 360x640, поиск от грубого к точному."""
-    P = lambda x, k: x.reshape(x.shape[0] // k, k, x.shape[1] // k, k).mean((1, 3)); D = None
-    for k in (4, 2, 1):
-        A_, B_ = P(a, k), P(b, k); H, W = A_.shape; Y, X = np.mgrid[0:H, 0:W]
-        D = np.zeros((2, H, W), int) if D is None else np.stack([np.repeat(np.repeat(d * 2, 2, 0), 2, 1) for d in D]); r = R if k == 4 else 1; best = np.full((H, W), 1e9); O = D.copy()
-        for dy in range(-r if k < 4 else -4, (r if k < 4 else 4) + 1):
-            for dx in range(-r, r + 1):
-                c = box(np.minimum(np.abs(A_[(Y + D[0] + dy).clip(0, H - 1), (X + D[1] + dx).clip(0, W - 1)] - B_), .25), 4) + .0006 * (abs(dx) + abs(dy)); q = c < best; best[q] = c[q]; O[0][q] = (D[0] + dy)[q]; O[1][q] = (D[1] + dx)[q]
-        D = O
-    return D
 def vmask(a, t0, d, geo):
-    """Силуэт человека на каждый кадр: сеть смотрит 6 кадров в секунду, между ними силуэт едет вслед за движением."""
-    b = TMP / f"m{nid()}"; b.mkdir(); ff("-ss", t0, "-t", d + .1, "-i", afile(a), "-filter_complex", geo + ",fps=30,scale=360:640[z]", "-map", "[z]", "-q:v", "3", b / "f%04d.jpg"); I = [Image.open(p).convert("RGB") for p in sorted(b.glob("f*.jpg"))]; n = len(I)
-    if not n: return None
-    G = [np.asarray(im.convert("L"), dtype=np.float64) / 255 for im in I]; ks = sorted({*range(2, n, 5), n - 1}); M = {k: sil(I[k]) for k in ks}; ok = [k for k in ks if M[k] is not None]
-    if len(ok) < .7 * len(ks): return None
-    M = {k: fholes(M[k]) for k in ok}; Y, X = np.mgrid[0:640, 0:360]
-    def go_(k, st, end):
-        m = M[k]
-        while k != end:
-            f = flow(G[k], G[k + st]); k += st; m = m[(Y + f[0]).clip(0, 639), (X + f[1]).clip(0, 359)]
-            if k in M: return
-            g = keep(guided(G[k], m, 5, 4e-4), m.astype(np.float64), 3); T.setdefault(k, []).append(np.clip((g - .12) / .76, 0, 1))
-    T = {}
-    for x, y in zip([None] + ok, ok + [None]):
-        if x is None: go_(y, -1, 0)
-        elif y is None: go_(x, 1, n - 1)
-        else: c = (x + y) // 2; go_(x, 1, c); go_(y, -1, min(c + 1, y))
-    for k in range(n): m = M[k] if k in M else T[k][0]; Image.fromarray((box(m, 1).clip(0, 1) * 255).astype("uint8")).save(b / f"k{k:04d}.png")
-    return b / "k%04d.png"
+    """Силуэт с волосами на каждый кадр: сеть помнит предыдущие кадры, поэтому край не дрожит и не отстаёт."""
+    b = TMP / f"m{nid()}"; b.mkdir(); ff("-ss", t0, "-t", d + .1, "-i", afile(a), "-filter_complex", geo + ",fps=30,scale=432:768[z]", "-map", "[z]", "-q:v", "2", b / "f%04d.jpg"); I = sorted(b.glob("f*.jpg")); st = None; z = 0
+    if not I: return None
+    f0 = Image.open(I[0]).convert("RGB"); _, st = rvm("rr", f0, None, 4, 330)
+    for k, p in enumerate(I):
+        m, st = rvm("rr", Image.open(p).convert("RGB"), st, 1, 330); p.unlink(); z += (m > .5).mean() > .012; Image.fromarray((np.clip((m - .12) / .8, 0, 1) * 255).astype("uint8")).save(b / f"k{k:04d}.png")
+    return b / "k%04d.png" if z > .7 * len(I) else None
 def vflash(a, t0, d, geo):
     """Человек и фон красятся раздельно. Возвращает файл силуэта и цепочку фильтров; None — если человека нет."""
     if S["profile"]["look"] != "flash": return None
@@ -1175,11 +1128,10 @@ def cutout(a):
     """Вырезаем человека; если модель недоступна, показываем фото карточкой."""
     im = opn(a); im.thumbnail((1100, 1500))
     try:
-        m = human_mask(im)
+        m = matte(im)
         if m is None: raise ValueError("нет модели")
-        m = (m - m.min()) / (m.max() - m.min() + 1e-6)
         if not .06 < (m > .5).mean() < .85: raise ValueError("нет чёткого силуэта")
-        mask = Image.fromarray((np.clip((m - .35) / .3, 0, 1) * 255).astype("uint8")).resize(im.size, Image.BICUBIC); box = mask.point(lambda v: 255 * (v > 60)).getbbox(); im, mask = im.crop(box), mask.crop(box)
+        mask = Image.fromarray((np.clip((m - .1) / .8, 0, 1) * 255).astype("uint8")).resize(im.size, Image.BICUBIC); box = mask.point(lambda v: 255 * (v > 60)).getbbox(); im, mask = im.crop(box), mask.crop(box)
     except Exception as e:
         say("cutout", e); im = crop(a, (840, 1050), opn(a)); mask = Image.new("L", im.size, 0); ImageDraw.Draw(mask).rounded_rectangle((0, 0, im.width - 1, im.height - 1), 60, fill=255)
     k = min(900 / im.width, 880 / im.height); sz = (int(im.width * k), int(im.height * k)); im, mask = (flash(im.resize(sz, Image.LANCZOS), np.ones((sz[1], sz[0]), np.float32)) if S["profile"]["look"] == "flash" else grade(im.resize(sz, Image.LANCZOS))), mask.resize(sz, Image.LANCZOS); b = 20
@@ -1245,9 +1197,22 @@ def make(it):
     th = Image.open(io.BytesIO(hub.get(fs[-1 if fs[0]["x"] == "mp4" else 0]["p"]))); th.thumbnail((420, 640)); hub.put("t/" + it["id"], jpg(th, 80)); it["rev"] = nid()[:6]
 
 # ---------- Instagram ----------
+unified = lambda: not str(K.get("ig", "")).startswith("IG")     # с осени 2026 новым приложениям Meta даёт ключ другого вида (EAA…): бессрочный и через graph.facebook.com
+def whoami():
+    """Номер и данные аккаунта. У двух видов ключей они лежат в разных местах."""
+    if not unified(): j = ig("GET", "me", fields="user_id,username,name,account_type,followers_count,media_count"); return j
+    err = None; i = S["account"].get("user_id") if S["account"].get("fb") else None
+    for path, pick in (("me/assigned_instagram_accounts", lambda x: x), ("me/accounts", lambda x: x.get("instagram_business_account") or {})):
+        if i: break
+        try: i = next((pick(x).get("id") for x in ig("GET", path, fields="id,username" if "assigned" in path else "instagram_business_account{id,username}").get("data", []) if pick(x).get("id")), None)
+        except IGError as x:
+            err = x
+            if x.code == 190: raise
+    if not i: raise IGError("Ключ принят, но аккаунт Instagram к нему не привязан. При создании ключа отметьте свой аккаунт и разрешение instagram_basic." + (f" Ответ Meta: {err}" if err else ""))
+    j = ig("GET", i, fields="id,username,name,followers_count,media_count"); return {**j, "user_id": i, "fb": 1}
 def ig(m, path, base=None, **kw):
     kw["access_token"] = K["ig"]
-    try: r = requests.request(m, f"{base or IGV}/{path}", timeout=90, **({"params": kw} if m == "GET" else {"data": kw})); j = r.json()
+    try: r = requests.request(m, f"{base or (FBV if unified() else IGV)}/{path}", timeout=90, **({"params": kw} if m == "GET" else {"data": kw})); j = r.json()
     except (requests.RequestException, ValueError) as e: raise IGError("Instagram не ответил: " + type(e).__name__)
     if "error" in j or not r.ok:
         e = j.get("error") or {}; e = e if isinstance(e, dict) else {"message": str(e)}
@@ -1256,7 +1221,11 @@ def ig(m, path, base=None, **kw):
     return j
 ready = lambda: bool(K.get("ig")) and not K.get("igbad")
 def account():
-    j = ig("GET", "me", fields="user_id,username,name,account_type,followers_count,media_count"); S["account"] = {**S["account"], **j, "at": iso(now())}
+    S["igerr"] = ""
+    try: j = whoami()
+    except IGError as x: S["igerr"] = str(x)[:300]; raise
+    if j.get("username") != S["account"].get("username"): log("Instagram подключён: @" + str(j.get("username")))
+    S["account"] = {**S["account"], **j, "at": iso(now())}
     d = now().astimezone(tz()).strftime("%Y-%m-%d"); f = S["growth"]["followers"]
     if j.get("followers_count") is not None:
         if f and f[-1]["d"] == d: f[-1]["n"] = j["followers_count"]
@@ -1264,8 +1233,8 @@ def account():
         S["growth"]["followers"] = f[-400:]
     if not S["history"]:
         own = {x.get("ig", {}).get("id") for x in S["items"]}
-        S["history"] = [{"формат": m.get("media_type"), "подпись": (m.get("caption") or "")[:140], "лайки": m.get("like_count"), "комментарии": m.get("comments_count")} for m in ig("GET", "me/media", fields="caption,media_type,like_count,comments_count,timestamp", limit=30).get("data", []) if m["id"] not in own]
-    if (now() - dt(K.get("ig_at", iso(now())))).days >= 7:
+        S["history"] = [{"формат": m.get("media_type"), "подпись": (m.get("caption") or "")[:140], "лайки": m.get("like_count"), "комментарии": m.get("comments_count")} for m in ig("GET", ("me" if not unified() else j["user_id"]) + "/media", fields="caption,media_type,like_count,comments_count,timestamp", limit=30).get("data", []) if m["id"] not in own]
+    if not unified() and (now() - dt(K.get("ig_at", iso(now())))).days >= 7:
         try: r = ig("GET", "refresh_access_token", base=IG, grant_type="ig_refresh_token"); K["ig"] = r["access_token"]; K["ig_at"] = iso(now()); hub.put("keys", json.dumps(K).encode())
         except IGError as e: log("Не продлил доступ к Instagram: " + str(e), True)
 def wait(cid):
@@ -1287,7 +1256,7 @@ def video(uid, b, **kw):
         say("resumable:", e); c = ig("POST", f"{uid}/media", video_url=hub.public([(b, "mp4")])[0], **kw); wait(c["id"]); return c["id"]
 def caption(it): return (it["caption"].strip() + ("\n\n" + " ".join("#" + t for t in it["tags"]) if it["tags"] else ""))[:2200]
 def publish(it):
-    uid = S["account"].get("user_id") or ig("GET", "me", fields="user_id")["user_id"]; g = it.setdefault("ig", {})
+    uid = S["account"].get("user_id") or whoami()["user_id"]; g = it.setdefault("ig", {})
     try:
         if g.get("cid") and it["status"] == "publishing":      # прошлый запуск оборвался — проверяем, не вышел ли пост
             try: done = ig("GET", g["cid"], fields="status_code").get("status_code") == "PUBLISHED"
@@ -1324,7 +1293,7 @@ def due():
         alt = sorted([x for x in S["items"] if x["status"] == "scheduled" and dt(x["at"]) > n + timedelta(hours=1) and (x["kind"] == "story") == (it["kind"] == "story")], key=lambda x: x["at"])
         if alt: it["at"], alt[0]["at"] = alt[0]["at"], iso(n); log("Место несогласованного занял «" + alt[0]["title"] + "»")
         else:
-            busy = [dt(x["at"]) for x in S["items"] if x is not it and x["status"] in ("scheduled", "review")]; d = n.astimezone(tz()).date()
+            busy = [dt(x["at"]) for x in S["items"] if x is not it and x["status"] in ("scheduled", "review")]; d = first()
             it["at"] = iso(next((t for t in (besttime(d + timedelta(days=i), it["kind"], busy) for i in range(9)) if t), n + timedelta(days=1))); log("Жду согласования, перенёс: " + it["title"])
     for it in sorted(S["items"], key=lambda x: x["at"]):
         if it["status"] == "publishing" and ready(): publish(it); continue
@@ -1414,8 +1383,10 @@ def command(c, fs):
         raw = b"".join(dec(hub.blob(fs[f"f{i}"])) for i in range(c["parts"])); a = ingest(raw, c.get("name", "файл"), c.get("mime", "")); a["k"] = c.get("k"); a["note"] = str(c.get("note") or "")[:400]; a["d"] = a.get("d") or str(c.get("d", ""))[:10]; S["assets"].append(a); log("Не взял видео: найдена обнажёнка" if a.get("drop") == NUDE else "Принял: " + a["name"])
     elif t == "keys":
         for k in ("ai", "ig"):
-            if c.get(k): K[k] = c[k].strip(); K.pop(k + "bad", None); K[k + "_at"] = iso(now()); S["last"].pop({"ig": "account"}.get(k, "plan"), None)
-        if c.get("ig") == "": K.pop("ig", None); S["account"] = {}
+            if c.get(k):
+                if k == "ig": S["account"] = {}; S["igerr"] = ""
+                K[k] = c[k].strip(); K.pop(k + "bad", None); K[k + "_at"] = iso(now()); S["last"].pop({"ig": "account"}.get(k, "plan"), None)
+        if c.get("ig") == "": K.pop("ig", None); S["account"] = {}; S["igerr"] = ""
         hub.put("keys", json.dumps(K).encode())
     elif t == "profile":
         if c["p"].get("prompt") not in (None, S["profile"]["prompt"]): [hub.rm(q) for q in {q.rsplit(".", 1)[0] for q in hub.files if q.startswith("f/")}]
@@ -1429,6 +1400,7 @@ def command(c, fs):
             for x in S["items"]:
                 if x["status"] == "scheduled" and not x.get("ok"): x["status"] = "review"
     elif t == "plan": S["force"] = True
+    elif t == "start": restart(c.get("d") or "", c.get("m") or {})
     elif t == "strategy": S["last"].pop("strategy", None)
     elif t == "person":
         for p in S["people"]:
@@ -1478,8 +1450,21 @@ def safe(f, *a):
     except AIError as e: log("ИИ пока недоступен: " + str(e), True)
     except IGError as e: log("Instagram: " + str(e), True)
     except Exception as e: say(traceback.format_exc()); log(f"Сбой ({f.__name__}): {str(e)[:160]}", True)
+LOOKV = 2                                                  # поднять число — и все невышедшие посты пересоберутся с новой обработкой
+def refine():
+    if any(x["status"] in ("review", "scheduled", "manual") and x.get("lv", 1) < LOOKV for x in S["items"]): [onnx(k) for k in MODELS]   # нет сетей — ничего не трогаем, попробуем в следующий запуск
+    for it in sorted([x for x in S["items"] if x["status"] in ("review", "scheduled", "manual") and x.get("lv", 1) < LOOKV], key=lambda x: x["at"]):
+        if S["profile"]["look"] != "flash": it["lv"] = LOOKV; continue
+        save("Обновляю обработку готовых постов"); c = it["check"]
+        try: make(it); it["lv"] = LOOKV; it["check"] = c or it["check"]; log("Обновил обработку: " + it["title"])
+        except Exception as e:
+            say(traceback.format_exc()); it["lvt"] = it.get("lvt", 0) + 1; it["status"] = "review"; it["error"] = "Не удалось обновить обработку. Нажмите «Исправить» или удалите пост."
+            if it["lvt"] > 2: it["lv"] = LOOKV
+            log("Не обновил обработку: " + str(e)[:120], True)
+        else: it.pop("error", None)
 def cycle():
     inbox()
+    if GUARD and S["profile"]["look"] == "flash": safe(refine)
     if ready() and old("account", 6): S["last"]["account"] = iso(now()); safe(account)
     due()
     more = False

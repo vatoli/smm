@@ -2,6 +2,7 @@
 публикует в Instagram по расписанию, снимает статистику и учится на ней.
 Все материалы и черновики хранятся в ветке data в зашифрованном виде (AES-256-GCM)."""
 import hashlib, base64, gzip, html, io, json, math, os, random, re, subprocess, sys, tempfile, time, traceback, uuid, wave
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -101,7 +102,7 @@ def load():
     hub = Hub()
     S = json.loads(gunz(hub.get("state"))) if "state.0" in hub.files else {}
     K = json.loads(hub.get("keys")) if "keys.0" in hub.files else {}
-    for k, v in {"assets": [], "items": [], "strategy": {}, "growth": {"followers": [], "learn": [], "report": ""}, "account": {}, "history": [], "done": [], "log": [], "last": {}, "refs": [], "people": [], "packs": {}, "portrait": {}, "ban": {"p": [], "v": []}, "nude": 0, "holes": [], "taste": [], "talk": [], "voice": []}.items(): S.setdefault(k, v)
+    for k, v in {"assets": [], "items": [], "strategy": {}, "growth": {"followers": [], "learn": [], "report": ""}, "account": {}, "history": [], "done": [], "log": [], "last": {}, "refs": [], "people": [], "packs": {}, "portrait": {}, "ban": {"p": [], "v": []}, "nude": 0, "holes": [], "taste": [], "talk": [], "voice": [], "wears": []}.items(): S.setdefault(k, v)
     for a in S["assets"]:                                  # разбор первой версии не знал о людях в кадре — повторяем
         if a.get("ai") and a["type"] != "audio" and "ppl" not in a["ai"]: a.pop("ai"); a["tries"] = 0
     S["profile"] = {**PROFILE, **S.get("profile", {})}
@@ -111,8 +112,9 @@ def load():
     if not S.get("v6"): S["v6"] = 1; S["profile"].update(look="vogue", font="didone"); S["last"].pop("strategy", None)   # журнальная подача: профиль, рубрики и обложки собираем заново
     if not S.get("v4"): S["v4"] = 1; S["profile"]["autopilot"] = False    # теперь каждая публикация проходит согласование
 def save(work=""):
+    S["eng"] = 16
     S["work"], S["seen"] = work, iso(now()); S["log"] = S["log"][-60:]; S["done"] = S["done"][-400:]
-    S["study"] = {"all": len(S["assets"]), "seen": sum(1 for a in S["assets"] if a.get("t") or a.get("ai") or a.get("drop") or a["type"] == "audio"), "deep": sum(1 for a in S["assets"] if a.get("ai")), "good": len(usable()), "guard": bool(GUARD), "nude": sum(1 for a in S["assets"] if a.get("drop") == NUDE), "banned": sum(1 for a in S["assets"] if a.get("drop") == "запретный альбом"), "people": sum(1 for a in S["assets"] if a.get("ai") and any(P(i) and P(i)["ok"] is None for i in a["ai"].get("ppl", []))), "bytes": size()}
+    S["study"] = {"all": len(S["assets"]), "seen": sum(1 for a in S["assets"] if a.get("t") or a.get("ai") or a.get("drop") or a["type"] == "audio"), "deep": sum(1 for a in S["assets"] if a.get("ai")), "good": len(usable()), "weak": sum(1 for a in S["assets"] if a.get("ai") and not a.get("drop") and "wear" in a["ai"] and weak(a)), "sets": [[g["id"], g["note"], n, g["rep"]] for g, n in sorted(sets(), key=lambda x: -x[1])[:30]], "guard": bool(GUARD), "nude": sum(1 for a in S["assets"] if a.get("drop") == NUDE), "banned": sum(1 for a in S["assets"] if a.get("drop") == "запретный альбом"), "people": sum(1 for a in S["assets"] if a.get("ai") and any(P(i) and P(i)["ok"] is None for i in a["ai"].get("ppl", []))), "bytes": size()}
     S["keys"] = {"ai": bool(K.get("ai")), "ig": bool(K.get("ig") or K.get("buf")), "via": "buffer" if K.get("buf") else "", "igbad": K.get("igbad", ""), "aibad": K.get("aibad", "")}
     S["growth"]["hours"] = {k: {h: round(v, 2) for h, v in hours(k, now().astimezone(tz()).weekday()).items()} for k in ("reel", "story")}
     hub.put("state", gzip.compress(json.dumps(S, ensure_ascii=False, separators=(",", ":")).encode(), 6)); hub.setref("data", hub.commit(hub.files, "data")); hub.dirty = False
@@ -521,13 +523,13 @@ def clean(x, dur=0):
 def shelf(l):
     o = []
     for a in l:
-        q = a["ai"]; s = f'{a["id"]} | {"фото" if a["type"] == "photo" else "видео %.0f с" % a["dur"]} | {q["desc"]} | {q["mood"]} | {"хозяин в кадре" if q.get("me") else "без хозяина"} | снято {a.get("d") or "неизвестно когда"} |' + (f' ХОЗЯИН ПИШЕТ: «{a["note"]}» |' if a.get("note") else "") + f' качество {q["q"]:.0f} | уже использовано {a["used"]}'
+        q = a["ai"]; s = f'{a["id"]} | {"фото" if a["type"] == "photo" else "видео %.0f с" % a["dur"]} | {q["desc"]} | {q["mood"]} | {"хозяин в кадре" if q.get("me") else "без хозяина"} | снято {a.get("d") or "неизвестно когда"} |' + (f' ХОЗЯИН ПИШЕТ: «{a["note"]}» |' if a.get("note") else "") + (f' место: {q["place"]} |' if q.get("place") else "") + (f' ОДЕЖДА {q["wear"]}: {q.get("cloth")} |' if q.get("wear", "")[:1] == "К" else " одежду не разобрать, ставь только отдельно |" if q.get("wear") else "") + f' качество {q.get("pro", q["q"]):.0f} | уже использовано {a["used"]}'
         if a["type"] == "video": s += " | моменты: " + "; ".join(f'{m["t0"]}–{m["t1"]} {m["what"]} ({m["score"]:.0f})' for m in q["moments"]) + (" | РЕЧЬ: " + " ".join(f'[{m["t0"]}–{m["t1"]}] {m["text"]}' for m in q["speech"])[:900] if q.get("voice") else "")
         o.append(s)
     return "\n".join(o)
 def usable():
     no = {p["id"] for p in S["people"] if p["ok"] is False}
-    return [a for a in S["assets"] if a.get("ai") and a["type"] in ("photo", "video") and a.get("g") and not a.get("drop") and not a["ai"]["check"] and not set(a["ai"].get("ppl", [])) & no]
+    return [a for a in S["assets"] if a.get("ai") and a["type"] in ("photo", "video") and a.get("g") and not a.get("drop") and not a["ai"]["check"] and not weak(a) and not set(a["ai"].get("ppl", [])) & no]
 def past():
     h = [{"формат": x["kind"], "зацепка": x["hook"], "результат": {k: x["stats"].get(k) for k in ("reach", "saved", "shares", "comments", "likes") if x["stats"].get(k) is not None}} for x in S["items"] if x["status"] == "published" and x.get("stats")][-25:]
     return json.dumps(h, ensure_ascii=False) if h else json.dumps(S["history"][:15], ensure_ascii=False)
@@ -621,6 +623,119 @@ def slots(force=False):
             if t: o.append(("story", t)); busy.append(t); ns -= 1
     ht = {t for _, t in hol}; return sorted(o, key=lambda x: (x[1] not in ht, x[1]))
 
+# ---------- отбор кадров и одежда ----------
+BLUR = num(E("BLUR"), 13)
+PRO = 5                                                    # кадры слабее в съёмку не берём
+def weak(a): q = a.get("ai") or {}; return not a.get("keep") and num(q.get("pro"), 6) < PRO
+def tech(im):
+    """Что видно без ИИ: мелкий, тёмный, выбитый или смазанный кадр журналом уже не станет."""
+    if min(im.size) < 560: return "слишком маленькое разрешение"
+    t = im.copy(); t.thumbnail((900, 900)); g = np.asarray(t.convert("L"), dtype=float)
+    if np.percentile(g, 97) < 62: return "слишком темно"
+    if (g > 252).mean() > .45: return "пересвет"
+    e = np.abs(np.diff(g, axis=1))[:-1] + np.abs(np.diff(g, axis=0))[:, :-1]
+    return "смазано, нет резкости" if np.percentile(e, 99) < BLUR else ""
+def strip3(a):
+    """Видео показываем тремя кадрами: видно, сменилась ли одежда."""
+    f = [frame(a, a["dur"] * k) for k in (.15, .5, .85)]
+    for x in f: x.thumbnail((420, 640))
+    o = Image.new("RGB", (sum(x.width for x in f) + 16, max(x.height for x in f)), (255, 255, 255)); x0 = 0
+    for x in f: o.paste(x, (x0, 0)); x0 += x.width + 8
+    return o
+def wardrobe(limit=10 ** 6):
+    """До обработки: годится ли кадр для журнальной съёмки, как его обрабатывать, где он снят и во что одет хозяин."""
+    todo = [a for a in S["assets"] if a.get("ai") and a["type"] != "audio" and not a.get("drop") and "wear" not in a["ai"]][:limit]; G = S["wears"]
+    if not todo: return
+    me = refs(); done = 0
+    for i in range(0, len(todo), 10):
+        b = []; med = list(me)
+        if G:
+            l = [g for g in G if A(g["rep"])][-30:]; im = Image.new("RGB", (1500, 320 * math.ceil(len(l) / 5) or 1), (255, 255, 255)); d = ImageDraw.Draw(im); f = font("text", 32)
+            for n, g in enumerate(l):
+                x, y = n % 5 * 300, n // 5 * 320; im.paste(ImageOps.contain(tile(A(g["rep"])), (294, 314)), (x, y)); d.rectangle((x, y, x + 84, y + 40), fill=(255, 255, 0)); d.text((x + 5, y + 1), g["id"], font=f, fill=(0, 0, 0))
+            if l: med += [(None, "УЖЕ ИЗВЕСТНЫЕ КОМПЛЕКТЫ: " + "; ".join(f'{g["id"]} — {g["note"]}' for g in l)), ("image/jpeg", jpg(im, 84))]
+        for a in todo[i:i + 10]:
+            try: im = opn(a) if a["type"] == "photo" else strip3(a); a["ai"]["bad"] = tech(im) if a["type"] == "photo" else ""
+            except Exception as e:
+                say("wardrobe", e); a["wt"] = a.get("wt", 0) + 1
+                if a["wt"] > 2: a["ai"].update(wear="?" + a["id"], cloth="", place="", pro=0, how="soft", why="файл не открылся")
+                continue
+            im.thumbnail((1100, 800)); b.append(a); med += [(None, f"Кадр {len(b)}" + (" (видео, три момента)" if a["type"] == "video" else "")), ("image/jpeg", jpg(im, 82))]
+        if not b: continue
+        r_ = ai(f'''Ты стилист и фоторедактор глянцевого журнала. Перед тобой кадров: {len(b)}. Реши для каждого до обработки, годится ли он и во что одет хозяин блога.
+Форма: {{"items":[{{"n":1,
+"wear":"код комплекта. Если хозяин одет точно так же, как в известном комплекте, его код (К1, К2…). Если комплект новый, new1, new2…: одинаковая одежда на этих кадрах получает одинаковый код. Хозяина в кадре нет — пусто. Хозяин есть, но одежду не разобрать — ?. В видео одежда меняется — mix",
+"cloth":"верх, низ, обувь, головной убор с цветами, до 12 слов",
+"place":"где снято, 1–3 слова: спортзал, улица, кухня… Только то, что видно. Непонятно — пусто",
+"pro":1-10 (вытянет ли кадр журнальную съёмку: резкость, свет на лице, поза, выражение, ракурс, нет мусора и случайных людей. 8–10 — почти готовая съёмка, 5–7 — получится после обработки, 1–4 — выйдет непрофессионально. Предметы, работы и еду суди так же, хозяин в кадре не обязателен),
+"how":"studio — человек виден чётко и целиком отделяется от фона, фон случайный, его лучше заменить студийным; place — место само работает на кадр или человек с предметами и снарядами, которые нельзя отрезать; soft — кадр и так хорош, уже обработан, либо это предмет или еда: только лёгкая правка. Цветной свет на коже или захламлённый фон — это не soft",
+"why":"если pro меньше 5: что мешает, до 9 слов, понятно владельцу телефона"}}]}}
+Правила про одежду: другой верх, другой низ или другой цвет — это другой комплект. Снял куртку или футболку — тоже другой. Голый торс с одними и теми же шортами — один комплект. Разный свет и ракурс комплект не меняют. Сомневаешься — считай комплект другим.''', med, .1)
+        g = {int(num(x.get("n"))): x for x in (r_.get("items") or []) if isinstance(x, dict)}; new = {}
+        for n, a in enumerate(b, 1):
+            x, q = g.get(n), a["ai"]
+            if not x:
+                a["wt"] = a.get("wt", 0) + 1
+                if a["wt"] < 3: continue
+                x = {"wear": "?" if q.get("me") else "", "pro": 5, "how": "place"}
+            w = str(x.get("wear") or "").strip().replace("K", "К"); q["cloth"] = str(x.get("cloth") or "")[:120]; q["place"] = str(x.get("place") or "")[:40]
+            if w in ("?", "mix") or not w and q.get("me"): w = "?" + a["id"]            # не уверены: ни с чем не смешиваем
+            elif w and not any(z["id"] == w for z in G):
+                if not w.lower().startswith("new"): w = "?" + a["id"]
+                else:
+                    if w not in new: new[w] = "К" + str(1 + max([int(z["id"][1:]) for z in G] + [0])); G.append({"id": new[w], "note": q["cloth"], "rep": a["id"]})
+                    w = new[w]
+            bad = q.pop("bad", ""); q.update(wear=w, pro=min(clamp(num(x.get("pro"), 5), 1, 10), 3 if bad else 10), how=x.get("how") if x.get("how") in ("studio", "place", "soft") else "place", why=bad or str(x.get("why") or "")[:120]); done += 1
+        save("Отбираю кадры для съёмки")
+    l = [a for a in todo if "wear" in a["ai"]]; no = sum(1 for a in l if weak(a))
+    if l: log(f"Отобрал для съёмки {len(l) - no} из {len(l)}, комплектов одежды: {len(G)}")
+def wearof(i): return ((A(i) or {}).get("ai") or {}).get("wear") or ""
+def sets():
+    """Сколько годных кадров в каждом комплекте."""
+    c = Counter(wearof(a["id"]) for a in usable()); return [(g, c[g["id"]]) for g in S["wears"] if c[g["id"]]]
+def onefit(it, strict=True):
+    """Одна публикация — один комплект одежды. Чужие кадры меняем на кадры того же комплекта, нет таких — убираем."""
+    key = next((k for k in ("shots", "slides", "fun") if it.get(k)), None)
+    if not key: return False
+    l = it[key]; ids = [z["asset"] for z in l if z.get("asset")]; off = lambda i: strict and (not A(i) or weak(A(i)))
+    c = Counter(w for w in map(wearof, ids) if w)
+    for i in ids:
+        if off(i) and wearof(i): c[wearof(i)] -= .9
+    av = Counter(wearof(a["id"]) for a in usable())
+    main = max(c, key=lambda w: (w[0] != "?" or len(c) == 1, c[w] + .01 * av[w])) if c else ""
+    if len(c) < 2 and not any(off(i) for i in ids): return False
+    have = [i for i in ids if (not wearof(i) or wearof(i) == main) and not off(i)]
+    pool = sorted([a for a in usable() if wearof(a["id"]) == main and a["id"] not in have and (a["type"] == "photo" or key == "shots" or it["kind"] == "story")], key=lambda a: (a["used"], -a["ai"].get("pro", 5))) if main else []
+    o, cyc = [], 0
+    for z in l:
+        i = z.get("asset")
+        if not i or (not wearof(i) or wearof(i) == main) and not off(i): o.append(z); continue
+        n = pool.pop(0) if pool else None
+        if key == "fun":
+            same = [x for x in have if wearof(x) == main]
+            if n is None and same: n = A(same[cyc % len(same)]); cyc += 1
+            if n: o.append({**z, "asset": n["id"]}); have.append(n["id"])
+        elif key == "shots":
+            if n and n["type"] == "video": m = max(n["ai"]["moments"], key=lambda m: m["score"]); o.append({**z, "asset": n["id"], "t0": m["t0"], "t1": round(min(m["t1"], m["t0"] + 4), 2), "sound": False})
+            elif n: o.append({**z, "asset": n["id"], "t0": 0, "t1": round(clamp(z["t1"] - z["t0"], 1.5, 3), 2), "sound": False})
+            else:                                          # тот же ролик, другой момент
+                u = [(y["asset"], y["t0"], y["t1"]) for y in o + l]; m = next(((v, m) for v in dict.fromkeys(have) if A(v)["type"] == "video" for m in A(v)["ai"]["moments"] if all(v != p or m["t1"] <= t0 or m["t0"] >= t1 for p, t0, t1 in u)), None)
+                if m: o.append({**z, "asset": m[0], "t0": m[1]["t0"], "t1": round(min(m[1]["t1"], m[1]["t0"] + 4), 2), "sound": False})
+        elif n: o.append({**z, "asset": n["id"]})
+        elif z.get("head") or z.get("body"): o.append({**z, "asset": None, "style": "text"})
+    pic = [z for z in o if z.get("asset")]
+    if not pic: raise ValueError("нет годных кадров в одной одежде")
+    if key == "shots" and sum(z["t1"] - z["t0"] for z in o) < 3.2:
+        for z in o:
+            a = A(z["asset"]); z["t1"] = round(min(z["t0"] + 3.5, 3.5 if a["type"] == "photo" else a["dur"]), 2)
+        if sum(z["t1"] - z["t0"] for z in o) < 3.2: raise ValueError("мало планов в одной одежде")
+    if key == "fun" and len(o) < 2: raise ValueError("мало кадров в одной одежде")
+    if it["kind"] == "carousel":
+        if not o[0].get("asset"): k = o.index(pic[0]); o.insert(0, o.pop(k))
+        o[0]["style"] = "title" if o[0].get("head") else "photo"
+        if len(o) < 2: it["kind"] = "post"
+    it[key] = o; it["used"] = sorted({z["asset"] for z in o if z.get("asset")}); return True
+
 # ---------- сценарии ----------
 FORM = '''{"kind":"…","pillar":"рубрика","title":"рабочее название до 40 знаков","hook":"зацепка до 60 знаков","caption":"черновик подписи: только суть и факты из кадра (story — пусто)","hashtags":["до 3 точных тегов без #"],"alt":"описание для незрячих","highlight":"в какое «Актуальное» положить (для story)","why":"почему это приведёт новых людей, 1 фраза","check":"" или что должен проверить хозяин перед публикацией (только если есть реальный риск ошибки),
 "slides":[{"asset":"id фото","style":"photo|title|text|cta","head":"до 45 знаков","body":"до 140 знаков"}] — для carousel 5–8 слайдов, post 1, story 1. Первый слайд карусели — title с сильным заголовком, последний — cta. photo — чистый кадр без текста, text — текст на фирменном фоне (asset не нужен). В story asset может быть видео.
@@ -657,6 +772,7 @@ def fix(x, kind, at):
         if len(o) < (2 if kind == "carousel" else 1): raise ValueError("мало слайдов")
         if kind != "carousel" and not o[0]["asset"] and kind == "post": raise ValueError("пост без фото")
         it["slides"] = o
+    onefit(it)
     it["used"] = sorted({s["asset"] for s in it.get("shots", it.get("slides", [])) if s.get("asset")})
     bad = [A(i)["ai"]["check"] for i in it["used"] if A(i)["ai"]["check"]]
     if bad and not it["check"]: it["check"] = bad[0]
@@ -671,13 +787,15 @@ def funmake(slots_, cur=None, wish=""):
     r = ai(f'''{person()}
 ФОТО ХОЗЯИНА:\n{shelf(pool)}
 Уже были шутки: {json.dumps([x["hook"] for x in S["items"] if x.get("fun")][-20:], ensure_ascii=False)}
-{"ТЕКУЩИЙ ВАРИАНТ: " + json.dumps(cur, ensure_ascii=False) + " Переделай по пожеланию хозяина: «" + wish + "»" if cur else f"Придумай {len(slots_)} разных юмористических роликов"}: фото хозяина вырезано и прыгает на ярком фоне, сверху подводка, потом развязка. Юмор бытовой и узнаваемый, самоирония без унижения, понятно незнакомому человеку. Нельзя шутить над внешностью, национальностью, верой, болезнями, политикой и другими людьми, нельзя приписывать хозяину выдуманные факты всерьёз.
+{"ТЕКУЩИЙ ВАРИАНТ: " + json.dumps(cur, ensure_ascii=False) + " Переделай по пожеланию хозяина: «" + wish + "»" if cur else f"Придумай {len(slots_)} разных юмористических роликов"}: фото хозяина вырезано и прыгает на ярком фоне, сверху подводка, потом развязка. Во всех сценах одного ролика хозяин в одной одежде: бери фото с одним кодом К…. Юмор бытовой и узнаваемый, самоирония без унижения, понятно незнакомому человеку. Нельзя шутить над внешностью, национальностью, верой, болезнями, политикой и другими людьми, нельзя приписывать хозяину выдуманные факты всерьёз.
 Форма: {{"items":[{FUNF}]}}''', temp=1.1)
     o = []; ok = {a["id"] for a in pool}
     for t, x in zip(slots_, r.get("items") or []):
         g = lambda k, n: str(x.get(k) or "").strip()[:n]; sc = [{"asset": z["asset"], "top": str(z.get("top") or "")[:80], "bottom": str(z.get("bottom") or "")[:70]} for z in (x.get("scenes") or []) if isinstance(z, dict) and z.get("asset") in ok][:4]
         if len(sc) < 2: continue
         o.append({"id": nid(), "kind": "reel", "at": iso(t), "pillar": "Юмор", "title": g("title", 60), "hook": g("hook", 120), "caption": g("caption", 900), "tags": [q for q in (re.sub(r"[^\w]", "", str(q)) for q in (x.get("hashtags") or [])) if q][:5], "alt": "", "highlight": "", "why": g("why", 300), "check": "", "music": "drive", "cover": g("cover", 50), "made": iso(now()), "fun": sc, "used": sorted({z["asset"] for z in sc})})
+        try: onefit(o[-1])
+        except ValueError: o.pop()
     return o
 BOT = [(r"не просто\b", "«не просто…»"), (r"\bэто не [^.!?\n]{2,60}[,—-] ?(а|это) ", "«это не X, а Y»"), (r"в мире, где|в современном мире|в наше время|в эпоху", "зачин про «мир, где…»"), (r"(погру[зж]|окун)[а-яё]+", "«погрузиться», «окунуться»"), (r"\bмаги[яиюей]+\b|волшебств|волшебн", "«магия»"), (r"атмосфер[а-яё]*", "«атмосфера»"), (r"(истори[яи]|разговор|место),? (о том|про то|где время)", "«история о том…»"), (r"вдохнов[а-яё]+", "«вдохновение»"), (r"неповторим|незабываем|уникальн|удивительн|невероятн|по-настоящему", "пустые восторги"), (r"каждый (момент|миг|кадр|день) [—-]|ловите момент|цените", "мораль про моменты"), (r"и знаете что|а знаете|представьте|секрет в том|всё дело в", "заход инфобизнеса"), (r"друзья|дорогие (мои|подписчики)|всем привет", "обращение к толпе"), (r"делитесь в комментариях|пишите в комментариях|ставьте|сохраняйте(,| )чтобы|подписывайтесь", "призыв по шаблону"), (r"\b(является|данн(ый|ая|ое|ые)|осуществля|позволяет|обрести|наполн[яе])", "канцелярит"), (r"напоминани[ея]|напоминает,? что", "«напоминание о том, что…»"), (r"\*\*|^[-•✅🔹▪]", "разметка и списки с галочками")]
 def lint(t): return [n for p, n in BOT if re.search(p, t, re.I | re.M)]
@@ -700,6 +818,7 @@ HUMAN = """Ты редактор. Задача: чтобы никто не за�
 - Говори про конкретное: предмет, действие, звук, мелочь, которую видно в кадре или о которой написал хозяин. Одна мысль на подпись.
 - Обычные слова, как в сообщении другу. Можно неполные фразы, можно начать с середины. Предложения разной длины.
 - Ничего не объясняй и не подытоживай. Последняя фраза не мораль и не вывод. Можно просто оборвать.
+- Место называй, только если оно есть в «где снято» и оно одно. Нет места, значит, не пиши, где это было.
 - Не выдумывай события, чувства, людей и причины. Не хватает фактов, значит, пиши короче.
 Чего не бывает у живых людей: «не просто X, а Y», «это не про…, это про…», «магия», «атмосфера», «вдохновение», «момент», «история о том, как», «погрузиться», три прилагательных или три примера подряд, риторический вопрос в начале, длинное тире, эмодзи в начале строк, пафос, призывы «делитесь в комментариях», «сохраняйте», «друзья».
 Плохо: «Утро — это не просто начало дня, а маленькая магия. Чашка кофе, тёплый свет и тишина. А с чего начинается ваше утро?»
@@ -712,7 +831,7 @@ def human(its, fact=""):
     def job(l, notes=None):
         q = []
         for i, x in l:
-            sc = [z for z in x.get("shots") or x.get("slides") or x.get("fun") or []]; d = {"n": i, "формат": x["kind"], "в кадре": [(A(z["asset"])["ai"]["desc"] + (" ХОЗЯИН ПИШЕТ: " + A(z["asset"])["note"] if A(z["asset"]).get("note") else ""))[:260] for z in sc if z.get("asset") and A(z["asset"])][:6], "черновик": x["caption"]}
+            sc = [z for z in x.get("shots") or x.get("slides") or x.get("fun") or []]; d = {"n": i, "формат": x["kind"], "в кадре": [(A(z["asset"])["ai"]["desc"] + (" ХОЗЯИН ПИШЕТ: " + A(z["asset"])["note"] if A(z["asset"]).get("note") else ""))[:260] for z in sc if z.get("asset") and A(z["asset"])][:6], "черновик": x["caption"]}; pl_ = list(dict.fromkeys(A(z["asset"])["ai"].get("place") or "не ясно" for z in sc if z.get("asset") and A(z["asset"]))); d["где снято"] = pl_
             if x["kind"] != "story": d["длина"] = x["size"]; d["вопрос читателю"] = "можно один, обычный" if x["ask"] else "без вопросов и призывов"
             if not x.get("fun"): d["экран"] = [z.get("text") if "text" in z else [z.get("head"), z.get("body")] for z in sc]
             if notes and notes.get(i): d["убрать"] = notes[i]
@@ -769,7 +888,7 @@ def plan(force=False):
             settle(it); S["items"].append(it); close(dt(it["at"])); n += 1
         if n: S["last"]["plan"] = iso(now()); log(f"Придумал весёлых роликов: {n}"); save("Монтирую контент")
     if not sl: return
-    pool = [a for a in usable() if not a["ai"]["check"]]; pool = sorted(pool, key=lambda a: (a["used"], not a.get("note"), -a["ai"]["q"]))[:70]
+    pool = [a for a in usable() if "wear" in a["ai"]]; pool = sorted(pool, key=lambda a: (a["used"], not a.get("note"), -a["ai"]["q"]))[:70]
     W = "пн вт ср чт пт сб вс".split(); recent = [x["hook"] for x in S["items"][-25:]]
     r = ai(f'''{person()}
 Рубрики для «Актуального»: {", ".join(h["title"] for h in S["strategy"].get("highlights", []))}. Фирменный приём: {S["strategy"].get("signature")}
@@ -778,6 +897,8 @@ def plan(force=False):
 НЕ ПОВТОРЯЙ зацепки: {json.dumps(recent, ensure_ascii=False)}
 Лицо хозяина должно запоминаться: он в кадре минимум в двух публикациях из трёх, если материал позволяет. Одну публикацию из набора сделай экспериментом: новая тема, подача или длина; начни её "why" со слова «Проверяю».
 Материалы хозяин выбрал сам, поэтому в первую очередь бери ещё не использованные. Если он что-то написал о кадрах, это правда и главный источник для текста.
+ОДЕЖДА, строго: в одной публикации хозяин одет одинаково. Все кадры с ним в карусели, Reels или посте бери из одного комплекта (один код К…), иначе видно, что это разные дни. Кадры без хозяина можно добавлять к любому комплекту. Комплекты: {"; ".join(f'{g["id"]} ({g["note"]}) — {n}' for g, n in sets()) or "нет"}. Для карусели выбирай комплект, где кадров больше; если их мало, добавь страницы с текстом.
+МЕСТО: пиши, что хозяин где-то был, только если это место указано у всех выбранных кадров. Разные места в одной публикации не выдавай за один визит.
 Собери контент ровно под эти слоты, в том же порядке: {"; ".join(f"{i + 1}) {k} — {W[t.astimezone(tz()).weekday()]} {t.astimezone(tz()):%d.%m %H:%M}" for i, (k, t) in enumerate(sl))}.
 Один и тот же кадр не ставь в разные публикации, кроме историй. Форматы, рубрики и зацепки чередуй. Истории поддерживают связь с аудиторией и ведут к ближайшему посту.
 Форма: {{"items":[{FORM}]}}''')
@@ -803,7 +924,7 @@ def redo(it, wish):
         n = l[0]; n["id"] = it["id"]; human(l); make(n); it.clear(); it.update(n); settle(it); log("Переделал: " + it["title"]); return
     pool = sorted([a for a in usable() if not a["ai"]["check"] or a["id"] in it["used"]], key=lambda a: (a["id"] not in it["used"], a["used"]))[:50]
     cur = {k: it.get(k) for k in ("kind", "hook", "caption", "slides", "shots", "cover", "music")}
-    r = ai(f'{person()}\nМАТЕРИАЛЫ:\n{shelf(pool)}\nТЕКУЩИЙ ВАРИАНТ: {json.dumps(cur, ensure_ascii=False)}\nПеределай публикацию (формат {it["kind"]} сохрани). Пожелание хозяина: «{wish or "сделай заметно сильнее, другой угол"}».\nФорма: {FORM}')
+    r = ai(f'{person()}\nМАТЕРИАЛЫ:\n{shelf(pool)}\nТЕКУЩИЙ ВАРИАНТ: {json.dumps(cur, ensure_ascii=False)}\nВсе кадры с хозяином бери из одного комплекта одежды (один код К…), места не смешивай. Переделай публикацию (формат {it["kind"]} сохрани). Пожелание хозяина: «{wish or "сделай заметно сильнее, другой угол"}».\nФорма: {FORM}')
     r = (r.get("items") or [r])[0] if isinstance(r, dict) else r[0]
     n = fix(r, it["kind"], dt(it["at"])); n["id"] = it["id"]; human([n])
     if it.get("art") and not re.search(r"(без|убер|друг|не т|смен|замен)[а-яё]* *стать|стать[а-яё]* *(убер|не нуж|друг)", wish.lower()): dress(n, it["art"])
@@ -1121,6 +1242,7 @@ def editorial(im,size,a=None,i=0,seed=1,plain_=False,cover=0):
     """Один кадр журнальной истории. i задаёт крупность и свет, чтобы кадры в карусели не повторялись"""
     a=a or {};im=im.convert('RGB');im.thumbnail((2400,2400),Image.LANCZOS);r=np.random.default_rng(seed);W,H=size;m=matte(im);bw=(seed+i)%4==2;ok=studio_ok(m,a) if m is not None else None
     if not ok or plain_:
+        CUR['fell']|=not plain_
         q={'fx':a.get('fx',.5),'fy':a.get('fy',.45)};k=max(W/im.width,H/im.height);w,h=W/k,H/k;x=clamp(q['fx']*im.width-w/2,0,im.width-w);y=clamp(q['fy']*im.height-h*.42,0,im.height-h);bx=(x,y,x+w,y+h);o=im.resize(size,Image.LANCZOS,box=bx)
         return onset(o,None if m is None else np.asarray(Image.fromarray(m.astype('float32')).resize(size,Image.BICUBIC,box=bx),dtype=np.float64).clip(0,1),bw,seed)
     y0,y1=ok;A=np.asarray(im,dtype=np.float64)/255;ih,iw=m.shape;bh=y1-y0;xs=np.where((m[y0:y1]>.5).any(0))[0];bxw=xs[-1]-xs[0]
@@ -1150,6 +1272,21 @@ def editorial(im,size,a=None,i=0,seed=1,plain_=False,cover=0):
     mk=Image.fromarray((M*255).astype('uint8'));M=M[...,None];o=film(P*M+B*(1-M),seed);o.info['mask']=mk;return o
 
 
+def gentle(im,size,a=None,seed=1):
+    """Кадр и так хорош: чистый тон, спокойный цвет, без вырезания и замены фона"""
+    a=a or {};im=im.convert('RGB');W,H=size;k=max(W/im.width,H/im.height);w,h=W/k,H/k;x=clamp(a.get('fx',.5)*im.width-w/2,0,im.width-w);y=clamp(a.get('fy',.45)*im.height-h*.42,0,im.height-h);A_=np.asarray(im.resize(size,Image.LANCZOS,box=(x,y,x+w,y+h)),dtype=np.float64)/255
+    L=A_@W_;lo,hi=np.percentile(L,(.5,99.5));n=((L-lo*.7)*np.clip(.97/max(hi-lo*.7,.3),.9,1.35)).clip(0,1);n=n+(n*n*(3-2*n)-n)*.18;n=.012+n*.975;y_=n[...,None]+(A_-L[...,None])*(n/np.maximum(L,.04)).clip(0,1.35)[...,None]*.92
+    yy,xx=np.mgrid[0:H,0:W];return film(y_*(1-.10*np.hypot((xx/W-.5)*1.3,(yy/H-.5)*1.3)**2)[...,None],seed,1.3)
+def press(im,size,a,i=0,seed=1,cover=0):
+    """Выбирает обработку под кадр: студия, место съёмки или только лёгкая правка"""
+    q=a['ai'];k='soft' if 'all' in CUR['soft'] or i in CUR['soft'] else q.get('how') or 'studio'
+    if k=='soft':
+        o=gentle(im,size,q,seed)
+        if cover and q.get('me'):
+            m=matte(o)
+            if m is not None: o.info['mask']=Image.fromarray((m*255).astype('uint8'))
+        return o
+    return editorial(im,size,{**q,'kid':a.get('t',{}).get('kid')},i,seed,plain_=CUR['plain'] or k=='place',cover=cover)
 def aiflash(a):
     """То же через Gemini, по промту хозяина. Платно; результат храним, чтобы не платить дважды."""
     p = "f/" + a["id"]
@@ -1248,7 +1385,7 @@ def masthead():
 def issue(): d=now().astimezone(tz());return f"{'январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь'.split()[d.month-1]} {d.year}"
 def spread(s,size,i=0,n=1,tall=False,seed=1,src=None):
     """Страница журнала: обложка, портрет на всю полосу, полоса с текстом"""
-    W,H=size;a=A(s['asset']) if s['asset'] else None;mn=lambda t:plain(str(t).replace('\u2212','–'));head,body=mn(s['head']),mn(s['body']);m=int(W*.083);top=250 if tall else 84;bot=H-(330 if tall else 84);st=s['style']
+    W,H=size;a=A(s['asset']) if s['asset'] else None;mn=lambda t:plain(str(t).replace('\u2212','–'));head,body=mn(s['head']),mn(s['body']);m=int(W*.083);top=325 if tall else 84;bot=H-(330 if tall else 84);st=s['style']
     if st=='text' or not a:
         dark=(seed+i)%5==4;bg,fg=(INK,PAPER) if dark else (PAPER,INK);im=Image.new('RGB',size,bg);d=ImageDraw.Draw(im);small=font('text',25);spaced(d,(m,top),masthead(),small,fg,5);num=f'{i+1:02d} / {n:02d}' if n>1 else '';num and spaced(d,(W-m,top),num,small,fg,3,'r');d.line((m,top+52,W-m,top+52),fill=fg,width=2)
         big=s.get('big') and mn(s['big'])[:12];y=top+120
@@ -1261,7 +1398,7 @@ def spread(s,size,i=0,n=1,tall=False,seed=1,src=None):
         return im
     cov=st=='title' and i==0;t=masthead()
     if cov: f=font('didone',300);f=font('didone',int(min(W*.40,300*(W-2*m)/max(1,f.getlength(t)))))
-    im=editorial(frame(a),size,{**a['ai'],'kid':a.get('t',{}).get('kid')},i,seed,cover=(top+f.size*.92)/H if cov else 0)
+    im=press(frame(a),size,a,i,seed,cover=(top+f.size*.92)/H if cov else 0)
     if st=='photo' and not (tall and (head or body)): return im
     lum=np.asarray(im.convert('L').resize((9,12)),dtype=np.float32);d=ImageDraw.Draw(im,'RGBA')
     if cov:                            # обложка номера
@@ -1276,7 +1413,7 @@ def spread(s,size,i=0,n=1,tall=False,seed=1,src=None):
     shade(im,bot-560,H,200);d=ImageDraw.Draw(im);w=(250,248,244);f,l=fit(head,'didone',70,W-2*m,5);fb,lb=fit(body,'text',40,W-2*m,5);h=len(l)*f.size*1.18+(26+len(lb)*fb.size*1.44 if lb else 0);y=block(d,m,bot-h,l,f,w,1.18);lb and block(d,m,y+26,lb,fb,w,1.44)
     if src and i==n-1 and n>1: small=font('text',25);d=ImageDraw.Draw(im);d.text((m,bot+44),plain('По материалам '+src)[:60],font=small,fill=w)
     return im
-CUR = {"seed": 1, "src": ""}
+CUR = {"seed": 1, "src": "", "soft": [], "plain": False, "fell": False}
 def slide(s, size, i=0, n=1, tall=False):
     if S["profile"]["look"] == "vogue": return spread(s, size, i, n, tall, CUR["seed"], CUR["src"])
     W, H = size; P = S["profile"]; c = rgb(P["color"]); a = A(s["asset"]) if s["asset"] else None; head, body = plain(s["head"]), plain(s["body"]); m = 84; bot = H - (330 if tall else 96); w = W - 2 * m
@@ -1345,14 +1482,15 @@ def shot(s, i, first=False):
             if v - u > .25: ov.append((title(m["text"], sub=True), u, v))
     inp, F = [], ""
     if a["type"] == "photo":
-        p = TMP / f"p{i}.jpg"; (editorial(frame(a), (1296, 2304), {**a["ai"], "kid": a.get("t", {}).get("kid")}, i, CUR["seed"]) if S["profile"]["look"] == "vogue" else grade(crop(a, (1620, 2880)))).save(p, quality=94); z = f"1+0.10*on/{fr}" if i % 2 == 0 else f"1.10-0.10*on/{fr}"
+        p = TMP / f"p{i}.jpg"; (press(frame(a), (1296, 2304), a, i, CUR["seed"]) if S["profile"]["look"] == "vogue" else grade(crop(a, (1620, 2880)))).save(p, quality=94); z = f"1+0.10*on/{fr}" if i % 2 == 0 else f"1.10-0.10*on/{fr}"
         inp = ["-i", p]; F = f"[0:v]zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={fr}:s=1080x1920:fps=30,setsar=1[b]"
     else:
         inp = ["-ss", s["t0"], "-t", d + .2, "-i", afile(a)]; q = a["ai"]
         if a["w"] > a["h"] * 1.15: geo = f"[0:v]split[x][y];[x]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=12,scale=1080:1920,eq=brightness=-0.08[g];[y]scale=-2:900,crop=1080:900:'(iw-1080)*{q['fx']}':0[f];[g][f]overlay=0:510"
         else: geo = f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920:'(iw-1080)*{q['fx']}':'(ih-1920)*{q['fy']}'"
-        vf = vflash(a, s["t0"], d, geo)
-        if vf: inp += ["-framerate", "30", "-i", vf[0]]; F = vf[1]
+        soft = S["profile"]["look"] == "vogue" and (q.get("how") == "soft" or "all" in CUR["soft"]); vf = None if soft else vflash(a, s["t0"], d, geo)
+        if soft: F = geo + ",eq=contrast=1.05:saturation=0.92,unsharp=5:5:0.3"
+        elif vf: inp += ["-framerate", "30", "-i", vf[0]]; F = vf[1]
         else: F = geo + "," + vgrade(a, s["t0"], s["t1"])
         F += ",fps=30,tpad=stop_mode=clone:stop_duration=1,setsar=1[b]"
     last, k = "b", inp.count("-i")
@@ -1420,7 +1558,7 @@ def funreel(it):
     it["dur"] = round(N * len(sc) / 30, 1); return o.read_bytes(), jpg(cov)
 def make(it):
     """Собирает готовые файлы публикации."""
-    CUR.update(seed=int(hashlib.md5(it["id"].encode()).hexdigest()[:6], 16), src=(it.get("art") or {}).get("site", ""))
+    CUR.update(seed=int(hashlib.md5(it["id"].encode()).hexdigest()[:6], 16), src=(it.get("art") or {}).get("site", ""), soft=it.get("soft") or [], plain=False, fell=False)
     for p in {p.rsplit(".", 1)[0] for p in hub.files if p.startswith(f"m/{it['id']}/")}: hub.rm(p)
     fs = []
     def out(b, x): p = f"m/{it['id']}/{len(fs)}-{nid()[:4]}{x}"; fs.append({"p": p, "n": hub.put(p, b), "x": x}); 
@@ -1434,7 +1572,11 @@ def make(it):
             else: p, d = shot(q, 0); o = TMP / "st.mp4"; ff("-i", p, "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-use_editlist", "0", "-movflags", "+faststart", o); out(o.read_bytes(), "mp4"); out(jpg(crop(a, TALL, frame(a, q["t0"]))), "jpg")
         else: out(jpg(slide(s, TALL, tall=True)), "jpg")
     else:
-        for i, s in enumerate(it["slides"]): out(jpg(slide(s, FEED, i, len(it["slides"]))), "jpg")
+        # карусель — одна съёмка: если хоть один портрет нельзя поставить на студийный фон, на месте съёмки остаются все
+        who = [A(s["asset"]) for s in it["slides"] if s["asset"] and A(s["asset"])["ai"].get("me")]; CUR["plain"] = any(a["ai"].get("how") == "place" for a in who)
+        pg = [slide(s, FEED, i, len(it["slides"])) for i, s in enumerate(it["slides"])]
+        if CUR["fell"] and len(who) > 1: CUR["plain"] = True; pg = [slide(s, FEED, i, len(it["slides"])) if s["asset"] else pg[i] for i, s in enumerate(it["slides"])]
+        for x in pg: out(jpg(x), "jpg")
     it["files"] = fs; bl = [(hub.get(f["p"]), f["x"]) for f in fs]
     try: verify(bl)
     except Unsafe:
@@ -1444,12 +1586,17 @@ def make(it):
         if x != "mp4": sh.append(Image.open(io.BytesIO(b))); continue
         p = TMP / "chk.mp4"; p.write_bytes(b); D = float(probe(p)["format"]["duration"])
         for k in range(7): ff("-ss", D * (k + .5) / 7, "-i", p, "-frames:v", "1", TMP / "ck.jpg"); sh.append(Image.open(TMP / "ck.jpg").convert("RGB"))
-    for k, f in enumerate(sh[:10]): im.paste(ImageOps.contain(f.convert("RGB"), (296, 496)), (k % 5 * 300, k // 5 * 500))
+    d_ = ImageDraw.Draw(im); brak = []
+    for k, f in enumerate(sh[:10]): x, y = k % 5 * 300, k // 5 * 500; im.paste(ImageOps.contain(f.convert("RGB"), (296, 496)), (x, y)); d_.rectangle((x, y, x + 44, y + 36), fill=(255, 255, 0)); d_.text((x + 5, y + 1), str(k + 1), font=font("text", 28), fill=(0, 0, 0))
     try:
-        r = ai("Ты модератор Instagram. Перед тобой кадры готовой публикации и её текст: «" + caption(it)[:1200] + "». Есть ли нарушение норм сообщества: обнажённость, сексуальный подтекст, насилие, наркотики, оружие, травля, чужие личные данные, реклама? Форма: {\"ok\":true|false,\"nude\":true|false,\"why\":\"коротко\"}", [("image/jpeg", jpg(im, 82))], .1)
+        r = ai("Ты модератор Instagram. Перед тобой кадры готовой публикации и её текст: «" + caption(it)[:1200] + "». Есть ли нарушение норм сообщества: обнажённость, сексуальный подтекст, насилие, наркотики, оружие, травля, чужие личные данные, реклама? Ещё посмотри как фоторедактор: нет ли явного брака обработки (рваный или светящийся край волос, пятна на коже, отрезанные части тела, человек висит в воздухе) и одинаково ли одет главный человек на всех кадрах. Форма: {\"ok\":true|false,\"nude\":true|false,\"why\":\"коротко\",\"brak\":[номера кадров с явным браком],\"wear\":\"\" или чем отличается одежда}", [("image/jpeg", jpg(im, 82))], .1)
         if r.get("nude"): drop(it); it["files"] = []; raise Unsafe("модератор увидел обнажёнку")
+        brak = [int(num(k)) - 1 for k in (r.get("brak") or []) if 0 < num(k) <= len(sh)] if S["profile"]["look"] == "vogue" and not it.get("fun") else []
+        if str(r.get("wear") or "").strip() and len(it["used"]) > 1: it["check"] = it["check"] or "Проверьте одежду на кадрах: " + str(r["wear"])[:140]
         if not r.get("ok"): it["check"] = it["check"] or "Может нарушать нормы Instagram: " + str(r.get("why") or "")[:180]
     except AIError: it["check"] = it["check"] or "ИИ не смог проверить публикацию на нормы Instagram. Посмотрите сами."
+    if brak and not it.get("soft"):                        # обработка испортила кадр: этот кадр делаем заново, мягко и без вырезания
+        it["soft"] = ["all"] if it["kind"] in ("reel", "story") else brak; log("Кадр вышел неаккуратно, переделываю мягче: " + it["title"]); return make(it)
     th = Image.open(io.BytesIO(hub.get(fs[-1 if fs[0]["x"] == "mp4" else 0]["p"]))); th.thumbnail((420, 640)); hub.put("t/" + it["id"], jpg(th, 80)); it["rev"] = nid()[:6]
 
 # ---------- Instagram ----------
@@ -1733,7 +1880,7 @@ def command(c, fs):
             elif a.get("vh") and a.get("drop") != "запретный альбом" and any(abs(v[1] - a["od"]) <= 1.5 and (int(v[0], 16) ^ int(a["vh"], 16)).bit_count() <= 8 for v in S["ban"]["v"]): purge(a, "запретный альбом"); n += 1
         log(f"Запомнил запретных снимков: {len(c['p']) + len(c.get('v', []))}" + (f", удалил уже загруженных: {n}" if n else ""))
     elif t == "okasset" and A(c["id"]) and A(c["id"]).get("drop") not in (NUDE, "запретный альбом"):
-        a = A(c["id"]); a.pop("drop", None)
+        a = A(c["id"]); a.pop("drop", None); a["keep"] = 1
         if a.get("ai"): a["ai"]["check"] = ""
         elif a.get("t"): a["t"].update(q=10, kid=0)
     elif t == "delasset": S["assets"] = [a for a in S["assets"] if a["id"] != c["id"]]; S["refs"] = [i for i in S["refs"] if i != c["id"]]; hub.rm("a/" + c["id"]); hub.rm("t/" + c["id"]); hub.rm("f/" + c["id"])
@@ -1741,6 +1888,9 @@ def command(c, fs):
         if c.get("caption") and c["caption"].strip() != it["caption"].strip() and it["caption"]: S["voice"] = (S["voice"] + [{"a": it["caption"][:300], "b": c["caption"].strip()[:300]}])[-20:]
         for k in ("caption", "tags", "at"):
             if k in c: it[k] = c[k]
+    elif t in ("ok", "skip") and c.get("ids"):             # отметили сразу несколько
+        for i in c["ids"]:
+            if I(i): command({**{k: v for k, v in c.items() if k != "ids"}, "id": i}, fs)
     elif it and t == "ok":
         it["check"] = ""; it["ok"] = True; it["status"] = "scheduled"; it.pop("error", None); it["tries"] = 0
         if dt(it["at"]) < now(): d = now().astimezone(tz()).date(); it["at"] = iso(besttime(d, it["kind"]) or besttime(d + timedelta(days=1), it["kind"]))
@@ -1767,13 +1917,22 @@ def safe(f, *a):
     except AIError as e: log("ИИ пока недоступен: " + str(e), True)
     except IGError as e: log("Instagram: " + str(e), True)
     except Exception as e: say(traceback.format_exc()); log(f"Сбой ({f.__name__}): {str(e)[:160]}", True)
-LOOKV = 3                                                  # поднять число — и все невышедшие посты пересоберутся с новой обработкой
+LOOKV = 4                                                  # поднять число — и все невышедшие посты пересоберутся с новой обработкой
 def refine():
+    if K.get("ai") and not K.get("aibad"): wardrobe()      # сначала отбор и одежда; нет ответа ИИ — готовые посты не трогаем
     if any(x["status"] in ("review", "scheduled", "manual") and x.get("lv", 1) < LOOKV for x in S["items"]): [onnx(k) for k in MODELS]   # нет сетей — ничего не трогаем, попробуем в следующий запуск
     for it in sorted([x for x in S["items"] if x["status"] in ("review", "scheduled", "manual") and x.get("lv", 1) < LOOKV], key=lambda x: x["at"]):
         if S["profile"]["look"] not in ("flash", "vogue"): it["lv"] = LOOKV; continue
         save("Обновляю обработку готовых постов"); c = it["check"]
+        it.pop("soft", None)
+        try: ch = onefit(it, it["status"] == "review")
+        except ValueError as e:
+            S["holes"].append([it["kind"], it["at"]]); drop(it); S["items"].remove(it); S["force"] = True; log(f"Убрал «{it['title']}»: {e}. Подбираю замену"); continue
         try:
+            if ch:
+                mine = any(v["b"][:60] and it["caption"].startswith(v["b"][:60]) for v in S["voice"])
+                if K.get("ai") and not K.get("aibad") and not mine: recap(it)
+                c = "Заменил кадры: одежда была разной или снимок слабый. Посмотрите ещё раз."; it["status"] = "review"; it["ok"] = False
             if it["status"] == "review" and K.get("ai") and not K.get("aibad"): enrich([it])
             make(it); it["lv"] = LOOKV; it["check"] = c or it["check"]; log("Обновил обработку: " + it["title"])
         except Exception as e:
@@ -1794,6 +1953,7 @@ def cycle():
         if go and backlog(): save("Изучаю архив"); go = safe(sort_out)
         if inbox(): more = True
         if go: go = safe(deep)
+        if go: go = safe(wardrobe)
         compact(); seen = sum(1 for a in S["assets"] if a.get("t") and not a.get("drop")); left = backlog(); more = more or bool(left) and bool(go)
         if go and usable() and (not left or seen >= 300):  # архив изучен целиком или его уже хватает для выводов
             if "portrait" not in S["last"] or seen > S["portrait"].get("n", 0) * 1.5 or old("portrait", 24 * 45):
